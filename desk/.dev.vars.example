@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local dev. Never commit real values.
+DESK_PASSCODE=pick-a-local-passcode
+ANTHROPIC_API_KEY=

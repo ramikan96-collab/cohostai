@@ -1,0 +1,81 @@
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers: init.body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    credentials: "same-origin",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event("desk:logged-out"));
+    throw new ApiError((data as { error?: string }).error ?? `Request failed (${res.status}).`, res.status);
+  }
+  return data as T;
+}
+
+export type Status = "inquiry" | "booked" | "canceled" | "review" | "done";
+export type Platform = "airbnb" | "booking";
+
+export interface ConversationSummary {
+  id: string;
+  platform: Platform;
+  guest_name: string;
+  listing_title: string;
+  check_in: string | null;
+  check_out: string | null;
+  status: Status;
+  needs_reply: number;
+  unread: number;
+  is_test: number;
+  last_message_at: string;
+  last_preview: string;
+  property_id: string | null;
+  property_name: string | null;
+}
+
+export interface Message {
+  id: string;
+  role: "guest" | "host" | "system";
+  body: string;
+  body_host_language: string | null;
+  source: "email" | "test" | "manual" | "desk";
+  delivered: number;
+  sent_at: string;
+}
+
+export interface Draft {
+  id: string;
+  tone: string;
+  guest_language: string;
+  reply: string;
+  reply_host_language: string;
+}
+
+export interface Property {
+  id: string;
+  name: string;
+  airbnb_title: string;
+  booking_title: string;
+  check_in_time: string;
+  check_out_time: string;
+  wifi_name: string;
+  wifi_password: string;
+  parking: string;
+  house_rules: string;
+  extra_info: string;
+}
+
+export interface Me {
+  account_id: string;
+  settings: { host_name: string; host_language: string; default_tone: string; signature: string };
+  sending_enabled: boolean;
+  claude_ready: boolean;
+  tones: Record<string, string>;
+  languages: Record<string, string>;
+}

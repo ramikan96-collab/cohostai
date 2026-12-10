@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+/* Design tokens. Every colour, radius and shadow in the UI comes from here. */
+@theme {
+  --font-sans: "Rubik", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --color-linen: #eef0f5;      /* page background */
+  --color-paper: #ffffff;      /* surfaces, guest bubbles */
+  --color-ink: #1b1a33;        /* text */
+  --color-muted: #6b6e86;      /* secondary text */
+  --color-line: #d9dce8;       /* dividers, borders */
+  --color-indigo: #5b4fe8;     /* brand, primary actions */
+  --color-indigo-deep: #4337c9;
+  --color-indigo-wash: #e7e4ff; /* host bubbles, selected chips */
+  --color-airbnb: #d9475a;
+  --color-booking: #1f4fbf;
+  --color-ok: #1e8e5a;
+  --color-ok-wash: #ddf3e8;
+  --color-stop: #c2413b;
+  --color-stop-wash: #fbe3e1;
+  --color-wait: #a8670f;
+  --color-wait-wash: #fbefd8;
+
+  --radius-bubble: 1.15rem;
+  --radius-control: 0.75rem;
+  --radius-sheet: 1.5rem;
+
+  --shadow-lift: 0 1px 2px rgb(27 26 51 / 0.06), 0 6px 18px rgb(27 26 51 / 0.08);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-linen);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-indigo);
+  outline-offset: 2px;
+}
+
+/* The reply slip: two halves joined by a perforation with notches at each edge. */
+.slip-perforation {
+  position: relative;
+  border-top: 2px dashed var(--color-line);
+  margin: 0 0.9rem;
+}
+.slip-perforation::before,
+.slip-perforation::after {
+  content: "";
+  position: absolute;
+  top: -0.7rem;
+  width: 1.3rem;
+  height: 1.3rem;
+  border-radius: 999px;
+  background: var(--color-linen);
+}
+.slip-perforation::before {
+  left: -1.6rem;
+}
+.slip-perforation::after {
+  right: -1.6rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .slip-in {
+    animation: slip-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes slip-in {
+    from {
+      transform: translateY(14px);
+      opacity: 0;
+    }
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}

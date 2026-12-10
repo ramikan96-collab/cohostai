@@ -1,0 +1,303 @@
+import { Hono } from "hono";
+import { type AppEnv, login, logout, requireSession, sameOrigin } from "./auth";
+import { ingestRawEmail, matchProperty, newId } from "./ingest";
+import { writeDraft, DraftError } from "./draft";
+import { SCENARIOS } from "../shared/fixtures";
+import { isTone, LANGUAGES, TONES } from "../shared/tones";
+import { SENDING_ENABLED } from "./config";
+
+
+const app = new Hono<AppEnv>().basePath("/api");
+
+app.use("*", sameOrigin);
+app.get("/health", (c) => c.json({ ok: true, sending_enabled: SENDING_ENABLED }));
+app.post("/login", login);
+app.post("/logout", logout);
+app.use("*", requireSession);
+
+const text = (v: unknown, max = 4000) => (typeof v === "string" ? v.slice(0, max) : "");
+
+// ─── Account ────────────────────────────────────────────────────────────────
+
+app.get("/me", async (c) => {
+  const id = c.get("accountId");
+  const settings = await c.env.DB.prepare("SELECT host_name, host_language, default_tone, signature FROM settings WHERE account_id = ?").bind(id).first();
+  return c.json({
+    account_id: id,
+    settings,
+    sending_enabled: SENDING_ENABLED,
+    claude_ready: Boolean(c.env.ANTHROPIC_API_KEY),
+    tones: Object.fromEntries(Object.entries(TONES).map(([k, v]) => [k, v.label])),
+    languages: LANGUAGES,
+  });
+});
+
+app.patch("/settings", async (c) => {
+  const id = c.get("accountId");
+  const b = await c.req.json<Record<string, unknown>>();
+  const lang = text(b.host_language, 8);
+  const tone = b.default_tone;
+  if (lang && !(lang in LANGUAGES)) return c.json({ error: "Unknown language." }, 400);
+  if (tone !== undefined && !isTone(tone)) return c.json({ error: "Unknown tone." }, 400);
+  await c.env.DB
+    .prepare(
+      `UPDATE settings SET host_name = coalesce(?, host_name), host_language = coalesce(?, host_language),
+         default_tone = coalesce(?, default_tone), signature = coalesce(?, signature),
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE account_id = ?`,
+    )
+    .bind(
+      typeof b.host_name === "string" ? text(b.host_name, 80) : null,
+      lang || null,
+      isTone(tone) ? tone : null,
+      typeof b.signature === "string" ? text(b.signature, 200) : null,
+      id,
+    )
+    .run();
+  return c.json({ ok: true });
+});
+
+// ─── Properties ─────────────────────────────────────────────────────────────
+
+const PROPERTY_FIELDS = ["name", "airbnb_title", "booking_title", "check_in_time", "check_out_time", "wifi_name", "wifi_password", "parking", "house_rules", "extra_info"] as const;
+
+app.get("/properties", async (c) => {
+  const { results } = await c.env.DB
+    .prepare(`SELECT id, ${PROPERTY_FIELDS.join(", ")} FROM properties WHERE account_id = ? ORDER BY created_at`)
+    .bind(c.get("accountId"))
+    .all();
+  return c.json({ properties: results });
+});
+
+app.post("/properties", async (c) => {
+  const b = await c.req.json<Record<string, unknown>>();
+  const name = text(b.name, 80).trim();
+  if (!name) return c.json({ error: "A property needs a name." }, 400);
+  const id = newId("prop");
+  await c.env.DB.prepare("INSERT INTO properties (id, account_id, name) VALUES (?, ?, ?)").bind(id, c.get("accountId"), name).run();
+  return c.json({ id });
+});
+
+app.patch("/properties/:id", async (c) => {
+  const accountId = c.get("accountId");
+  const b = await c.req.json<Record<string, unknown>>();
+  const sets: string[] = [];
+  const values: string[] = [];
+  for (const f of PROPERTY_FIELDS) {
+    if (typeof b[f] === "string") {
+      if (f === "name" && !(b[f] as string).trim()) return c.json({ error: "A property needs a name." }, 400);
+      sets.push(`${f} = ?`);
+      values.push(text(b[f], 2000));
+    }
+  }
+  if (!sets.length) return c.json({ ok: true });
+  const res = await c.env.DB
+    .prepare(`UPDATE properties SET ${sets.join(", ")}, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND account_id = ?`)
+    .bind(...values, c.req.param("id"), accountId)
+    .run();
+  if (!res.meta.changes) return c.json({ error: "Property not found." }, 404);
+  await relinkConversations(c.env.DB, accountId);
+  return c.json({ ok: true });
+});
+
+// After listing titles change, attach conversations that had no property yet.
+async function relinkConversations(db: D1Database, accountId: string) {
+  const { results: props } = await db.prepare("SELECT id, name, airbnb_title, booking_title FROM properties WHERE account_id = ?").bind(accountId).all<{ id: string; name: string; airbnb_title: string; booking_title: string }>();
+  const { results: loose } = await db.prepare("SELECT id, platform, listing_title FROM conversations WHERE account_id = ? AND property_id IS NULL").bind(accountId).all<{ id: string; platform: string; listing_title: string }>();
+  const updates = loose
+    .map((cv) => ({ id: cv.id, pid: matchProperty(props, cv.platform, cv.listing_title) }))
+    .filter((u) => u.pid)
+    .map((u) => db.prepare("UPDATE conversations SET property_id = ? WHERE id = ? AND account_id = ?").bind(u.pid, u.id, accountId));
+  if (updates.length) await db.batch(updates);
+}
+
+// ─── Conversations ──────────────────────────────────────────────────────────
+
+app.get("/conversations", async (c) => {
+  const view = c.req.query("view") === "attention" ? "attention" : "all";
+  const where = view === "attention" ? "AND (c.needs_reply = 1 OR c.unread = 1)" : "";
+  const { results } = await c.env.DB
+    .prepare(
+      `SELECT c.id, c.platform, c.guest_name, c.listing_title, c.check_in, c.check_out, c.status, c.needs_reply, c.unread, c.is_test,
+              c.last_message_at, c.last_preview, c.property_id, p.name AS property_name
+       FROM conversations c LEFT JOIN properties p ON p.id = c.property_id
+       WHERE c.account_id = ? ${where} ORDER BY c.last_message_at DESC LIMIT 200`,
+    )
+    .bind(c.get("accountId"))
+    .all();
+  return c.json({ conversations: results });
+});
+
+async function loadConversation(db: D1Database, accountId: string, id: string) {
+  return db
+    .prepare(
+      `SELECT c.*, p.name AS property_name FROM conversations c LEFT JOIN properties p ON p.id = c.property_id
+       WHERE c.id = ? AND c.account_id = ?`,
+    )
+    .bind(id, accountId)
+    .first<Record<string, unknown> & { id: string; property_id: string | null; status: string; platform: "airbnb" | "booking"; guest_name: string; check_in: string | null; check_out: string | null }>();
+}
+
+app.get("/conversations/:id", async (c) => {
+  const accountId = c.get("accountId");
+  const conv = await loadConversation(c.env.DB, accountId, c.req.param("id"));
+  if (!conv) return c.json({ error: "Conversation not found." }, 404);
+  const [messages, draft] = await Promise.all([
+    c.env.DB.prepare("SELECT id, role, body, body_host_language, source, delivered, sent_at FROM messages WHERE conversation_id = ? AND account_id = ? ORDER BY sent_at, created_at").bind(conv.id, accountId).all(),
+    c.env.DB.prepare("SELECT id, tone, instructions, guest_language, reply, reply_host_language, created_at FROM drafts WHERE conversation_id = ? AND account_id = ? ORDER BY created_at DESC LIMIT 1").bind(conv.id, accountId).first(),
+  ]);
+  return c.json({ conversation: conv, messages: messages.results, draft });
+});
+
+app.post("/conversations/:id/read", async (c) => {
+  await c.env.DB.prepare("UPDATE conversations SET unread = 0 WHERE id = ? AND account_id = ?").bind(c.req.param("id"), c.get("accountId")).run();
+  return c.json({ ok: true });
+});
+
+const STATUSES = ["inquiry", "booked", "canceled", "review", "done"];
+
+app.patch("/conversations/:id", async (c) => {
+  const accountId = c.get("accountId");
+  const b = await c.req.json<{ status?: string; needs_reply?: boolean; property_id?: string | null }>();
+  if (b.status !== undefined && !STATUSES.includes(b.status)) return c.json({ error: "Unknown status." }, 400);
+  if (b.property_id) {
+    const owns = await c.env.DB.prepare("SELECT id FROM properties WHERE id = ? AND account_id = ?").bind(b.property_id, accountId).first();
+    if (!owns) return c.json({ error: "Property not found." }, 404);
+  }
+  const res = await c.env.DB
+    .prepare(
+      `UPDATE conversations SET status = coalesce(?, status), needs_reply = coalesce(?, needs_reply),
+         property_id = CASE WHEN ? THEN ? ELSE property_id END,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND account_id = ?`,
+    )
+    .bind(b.status ?? null, typeof b.needs_reply === "boolean" ? (b.needs_reply ? 1 : 0) : null, b.property_id !== undefined ? 1 : 0, b.property_id ?? null, c.req.param("id"), accountId)
+    .run();
+  if (!res.meta.changes) return c.json({ error: "Conversation not found." }, 404);
+  return c.json({ ok: true });
+});
+
+app.post("/conversations/:id/draft", async (c) => {
+  const accountId = c.get("accountId");
+  const db = c.env.DB;
+  const conv = await loadConversation(db, accountId, c.req.param("id"));
+  if (!conv) return c.json({ error: "Conversation not found." }, 404);
+  const b = await c.req.json<{ tone?: string; instructions?: string }>();
+  const settings = await db.prepare("SELECT host_name, host_language, default_tone, signature FROM settings WHERE account_id = ?").bind(accountId).first<{ host_name: string; host_language: string; default_tone: string; signature: string }>();
+  const tone = isTone(b.tone) ? b.tone : isTone(settings?.default_tone) ? settings.default_tone : "warm";
+  const [history, property] = await Promise.all([
+    db.prepare("SELECT role, body, sent_at FROM messages WHERE conversation_id = ? AND account_id = ? ORDER BY sent_at, created_at").bind(conv.id, accountId).all<{ role: "guest" | "host" | "system"; body: string; sent_at: string }>(),
+    conv.property_id ? db.prepare("SELECT * FROM properties WHERE id = ? AND account_id = ?").bind(conv.property_id, accountId).first<Record<string, string>>() : Promise.resolve(null),
+  ]);
+  try {
+    const out = await writeDraft(c.env.ANTHROPIC_API_KEY, c.env.DRAFT_MODEL, {
+      hostName: settings?.host_name ?? "",
+      hostLanguage: settings?.host_language ?? "en",
+      signature: settings?.signature ?? "",
+      tone,
+      instructions: text(b.instructions, 1000),
+      platform: conv.platform,
+      status: conv.status,
+      guestName: conv.guest_name,
+      checkIn: conv.check_in,
+      checkOut: conv.check_out,
+      property,
+      history: history.results,
+    });
+    const id = newId("draft");
+    await db.batch([
+      db.prepare("INSERT INTO drafts (id, account_id, conversation_id, tone, instructions, guest_language, reply, reply_host_language, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(id, accountId, conv.id, tone, text(b.instructions, 1000), out.guest_language, out.reply, out.reply_host_language, out.model),
+      db.prepare("INSERT INTO usage_events (id, account_id, kind, input_tokens, output_tokens) VALUES (?, ?, 'draft', ?, ?)")
+        .bind(newId("use"), accountId, out.input_tokens, out.output_tokens),
+    ]);
+    return c.json({ draft: { id, tone, guest_language: out.guest_language, reply: out.reply, reply_host_language: out.reply_host_language } });
+  } catch (e) {
+    if (e instanceof DraftError) return c.json({ error: e.message }, e.status);
+    throw e;
+  }
+});
+
+// Records the host's reply. In the test phase nothing is delivered: delivered stays 0.
+app.post("/conversations/:id/send", async (c) => {
+  const accountId = c.get("accountId");
+  const conv = await loadConversation(c.env.DB, accountId, c.req.param("id"));
+  if (!conv) return c.json({ error: "Conversation not found." }, 404);
+  const b = await c.req.json<{ body?: string; body_host_language?: string }>();
+  const body = text(b.body, 8000).trim();
+  if (!body) return c.json({ error: "The reply is empty." }, 400);
+  const now = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO messages (id, account_id, conversation_id, role, body, body_host_language, source, delivered, sent_at) VALUES (?, ?, ?, 'host', ?, ?, 'desk', 0, ?)")
+      .bind(newId("msg"), accountId, conv.id, body, text(b.body_host_language, 8000).trim() || null, now),
+    c.env.DB.prepare("UPDATE conversations SET needs_reply = 0, unread = 0, last_message_at = ?, last_preview = ?, updated_at = ? WHERE id = ? AND account_id = ?")
+      .bind(now, body.slice(0, 160), now, conv.id, accountId),
+  ]);
+  return c.json({ ok: true, delivered: false, test_mode: !SENDING_ENABLED });
+});
+
+// Paste a message by hand (for chats that never reached email, e.g. some Booking.com messages).
+app.post("/conversations/:id/messages", async (c) => {
+  const accountId = c.get("accountId");
+  const conv = await loadConversation(c.env.DB, accountId, c.req.param("id"));
+  if (!conv) return c.json({ error: "Conversation not found." }, 404);
+  const b = await c.req.json<{ role?: string; body?: string }>();
+  const role = b.role === "host" ? "host" : "guest";
+  const body = text(b.body, 8000).trim();
+  if (!body) return c.json({ error: "The message is empty." }, 400);
+  const now = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO messages (id, account_id, conversation_id, role, body, source, delivered, sent_at) VALUES (?, ?, ?, ?, ?, 'manual', 0, ?)")
+      .bind(newId("msg"), accountId, conv.id, role, body, now),
+    c.env.DB.prepare(`UPDATE conversations SET needs_reply = CASE WHEN ? = 'guest' THEN 1 ELSE 0 END, last_message_at = ?, last_preview = ?, updated_at = ? WHERE id = ? AND account_id = ?`)
+      .bind(role, now, body.slice(0, 160), now, conv.id, accountId),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ─── Test lab ───────────────────────────────────────────────────────────────
+
+app.get("/test/scenarios", (c) => c.json({ scenarios: SCENARIOS.map(({ id, label, platform }) => ({ id, label, platform })) }));
+
+app.post("/test/load", async (c) => {
+  const accountId = c.get("accountId");
+  const b = await c.req.json<{ scenario?: string; property_id?: string }>();
+  const scenario = SCENARIOS.find((s) => s.id === b.scenario);
+  if (!scenario) return c.json({ error: "Unknown test scenario." }, 400);
+  const prop = b.property_id
+    ? await c.env.DB.prepare("SELECT name, airbnb_title, booking_title FROM properties WHERE id = ? AND account_id = ?").bind(b.property_id, accountId).first<{ name: string; airbnb_title: string; booking_title: string }>()
+    : null;
+  const listingTitle = (scenario.platform === "airbnb" ? prop?.airbnb_title : prop?.booking_title) || prop?.name || "Test apartment";
+  const emails = scenario.emails({ now: new Date(), listingTitle, hostEmail: "host@cohostai.test" });
+  const results = [];
+  for (const raw of emails) results.push(await ingestRawEmail(c.env.DB, accountId, raw, true));
+  return c.json({ results: results.map(({ status, reason, conversationId, added }) => ({ status, reason, conversationId, added })) });
+});
+
+app.post("/test/raw", async (c) => {
+  const b = await c.req.json<{ raw?: string }>();
+  const raw = text(b.raw, 500_000);
+  if (!raw.trim()) return c.json({ error: "Paste the full email source." }, 400);
+  const r = await ingestRawEmail(c.env.DB, c.get("accountId"), raw, true);
+  return c.json({ status: r.status, reason: r.reason, conversationId: r.conversationId, added: r.added, parsed: r.parsed });
+});
+
+app.post("/test/reset", async (c) => {
+  const accountId = c.get("accountId");
+  const sub = "SELECT id FROM conversations WHERE account_id = ? AND is_test = 1";
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM drafts WHERE account_id = ? AND conversation_id IN (${sub})`).bind(accountId, accountId),
+    c.env.DB.prepare(`DELETE FROM messages WHERE account_id = ? AND conversation_id IN (${sub})`).bind(accountId, accountId),
+    c.env.DB.prepare("DELETE FROM conversations WHERE account_id = ? AND is_test = 1").bind(accountId),
+    c.env.DB.prepare("DELETE FROM inbound_emails WHERE account_id = ? AND is_test = 1").bind(accountId),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.notFound((c) => c.json({ error: "Not found." }, 404));
+app.onError((err, c) => {
+  console.error("desk error", err);
+  return c.json({ error: "Something went wrong on the desk." }, 500);
+});
+
+export default {
+  fetch: app.fetch,
+} satisfies ExportedHandler<Env>;
