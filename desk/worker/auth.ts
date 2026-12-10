@@ -3,11 +3,11 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 
 export const SESSION_COOKIE = "desk_session";
 const SESSION_DAYS = 30;
-const MAX_FAILURES = 10; // per IP per 15 minutes
+const MAX_FAILURES = 5; // per IP (IPv6: per /64) per 15 minutes
 // No global cap on purpose: it would let anyone lock the host out. Spread-out guessing is
-// handled by counting IPv6 attackers per /64 network (one customer's whole block) and by the
-// passcode length: 16+ characters is far beyond reach at 10 tries per network per 15 minutes.
-const MIN_PASSCODE = 16;
+// handled by counting IPv6 attackers per /64 network and by the passcode length. Rami chose
+// 8 characters minimum (2026-12-10); the 5-tries limit makes up some of the difference.
+const MIN_PASSCODE = 8;
 
 // Single-host phase: the passcode unlocks Rami's account. Sign-up for other hosts comes later.
 export const DEFAULT_ACCOUNT_ID = "acc_rami";

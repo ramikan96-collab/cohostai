@@ -27,6 +27,6 @@
     "SENDING_ENABLED": "false"
   },
   // DESK_PASSCODE is a secret Rami sets himself: npx wrangler secret put DESK_PASSCODE
-  // Without it (or under 16 characters) login answers 503 and the desk stays locked.
+  // Without it (or under 8 characters) login answers 503 and the desk stays locked.
   "observability": { "enabled": true }
 }
