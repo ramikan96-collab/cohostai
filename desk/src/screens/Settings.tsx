@@ -30,7 +30,7 @@ export function Settings({ me, onSaved }: { me: Me; onSaved: () => void }) {
         <h1 className="text-[28px] font-semibold leading-tight">Settings</h1>
       </header>
       <div className="space-y-4 px-4 pt-3">
-        <Field label="Your name" hint="Claude writes as you.">
+        <Field label="Your name" hint="Replies are written as you, unless a property sets the name guests know.">
           <input value={form.host_name} onChange={(e) => set("host_name", e.target.value)} className={inputCls} />
         </Field>
         <Field label="Your language" hint="Every draft also comes in this language, so you know what it says.">
@@ -63,8 +63,8 @@ export function Settings({ me, onSaved }: { me: Me; onSaved: () => void }) {
               <dd className="font-medium text-wait">{me.sending_enabled ? "On" : "Off (test mode)"}</dd>
             </div>
             <div className="flex justify-between gap-4">
-              <dt className="text-muted">Claude drafts</dt>
-              <dd className={`font-medium ${me.claude_ready ? "text-ok" : "text-stop"}`}>{me.claude_ready ? "Connected" : "Not connected"}</dd>
+              <dt className="text-muted">AI drafts today</dt>
+              <dd className={`font-medium ${me.ai_ready ? "text-ok" : "text-stop"}`}>{me.ai_ready ? `${me.drafts_today} of ${me.draft_limit} free` : "Not connected"}</dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-muted">Guest emails</dt>

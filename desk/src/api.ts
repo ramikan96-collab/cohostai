@@ -55,10 +55,13 @@ export interface Draft {
   guest_language: string;
   reply: string;
   reply_host_language: string;
+  notes?: string[]; // what to check before sending (only on a freshly written draft)
 }
 
 export interface Property {
   id: string;
+  group_id: string | null;
+  group_name: string;
   name: string;
   airbnb_title: string;
   booking_title: string;
@@ -69,13 +72,17 @@ export interface Property {
   parking: string;
   house_rules: string;
   extra_info: string;
+  knowledge: string;
+  booked_only: string;
 }
 
 export interface Me {
   account_id: string;
   settings: { host_name: string; host_language: string; default_tone: string; signature: string };
   sending_enabled: boolean;
-  claude_ready: boolean;
+  ai_ready: boolean;
+  drafts_today: number;
+  draft_limit: number;
   tones: Record<string, string>;
   languages: Record<string, string>;
 }

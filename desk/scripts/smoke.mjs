@@ -63,8 +63,8 @@ const cancel = list.find((c) => c.status === "canceled");
 check("Booking new + cancel became one canceled stay", Boolean(cancel));
 
 const draft = await call(`/conversations/${emma.id}/draft`, { tone: "warm" });
-if (draft.status === 503) check("draft: Claude not connected, clear message", /not connected/i.test(draft.data.error));
-else check("draft written in two languages", draft.status === 200 && draft.data.draft.reply && draft.data.draft.reply_host_language, draft.data?.error ?? "");
+if (draft.status === 503 || draft.status === 429) check("draft: AI busy or daily cap, clear message", /busy|allowance|free drafts/i.test(draft.data.error));
+else check("draft written in two languages, with self-check notes", draft.status === 200 && draft.data.draft.reply && draft.data.draft.reply_host_language && Array.isArray(draft.data.draft.notes), draft.data?.error ?? "");
 
 await call("/test/reset", {});
 check("test data cleared", (await call("/conversations?view=all")).data.conversations.filter((c) => c.is_test).length === 0);

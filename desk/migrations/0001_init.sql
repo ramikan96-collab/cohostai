@@ -28,9 +28,25 @@ CREATE TABLE login_failures (
 );
 CREATE INDEX idx_login_failures ON login_failures(ip, created_at);
 
+-- Units at one address that share a host style form a group (Good Living has three units).
+-- The group holds how this host answers guests and the facts every unit shares.
+CREATE TABLE property_groups (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  name TEXT NOT NULL,
+  host_name TEXT NOT NULL DEFAULT '',   -- the name guests know the host by
+  rules TEXT NOT NULL DEFAULT '',       -- how this house answers guests (from the guest-reply skill)
+  knowledge TEXT NOT NULL DEFAULT '',   -- facts true for every unit in the group
+  booked_only TEXT NOT NULL DEFAULT '', -- shared facts the AI sees only for booked guests (phone, directions)
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX idx_property_groups_account ON property_groups(account_id);
+
 CREATE TABLE properties (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id),
+  group_id TEXT REFERENCES property_groups(id),
   name TEXT NOT NULL,
   airbnb_title TEXT NOT NULL DEFAULT '',
   booking_title TEXT NOT NULL DEFAULT '',
@@ -41,6 +57,8 @@ CREATE TABLE properties (
   parking TEXT NOT NULL DEFAULT '',
   house_rules TEXT NOT NULL DEFAULT '',
   extra_info TEXT NOT NULL DEFAULT '',
+  knowledge TEXT NOT NULL DEFAULT '',   -- what the AI knows about this unit (any guest)
+  booked_only TEXT NOT NULL DEFAULT '', -- unit facts the AI sees only for booked guests (arrival steps)
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -119,7 +137,7 @@ CREATE TABLE inbound_emails (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Usage log (draft counts per account), ready for plans and limits later.
+-- Usage log (draft counts per account): the daily free-AI cap reads it, plans and limits later.
 CREATE TABLE usage_events (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -129,8 +147,12 @@ CREATE TABLE usage_events (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Seed: Rami's account and his two properties. Listing titles are filled in from the app.
+-- Seed: Rami's account, the three Good Living units and Beit Rakia. Their facts and rules are
+-- filled in by scripts/import-skill.mjs from the guest-reply skill (never committed here).
 INSERT INTO accounts (id, name) VALUES ('acc_rami', 'Rami');
 INSERT INTO settings (account_id, host_name, host_language, default_tone) VALUES ('acc_rami', 'Rami', 'en', 'warm');
-INSERT INTO properties (id, account_id, name) VALUES ('prop_goodliving', 'acc_rami', 'Good Living');
+INSERT INTO property_groups (id, account_id, name) VALUES ('grp_goodliving', 'acc_rami', 'Good Living');
+INSERT INTO properties (id, account_id, group_id, name) VALUES ('prop_bigkasa', 'acc_rami', 'grp_goodliving', 'Big Kasa');
+INSERT INTO properties (id, account_id, group_id, name) VALUES ('prop_smallkasa', 'acc_rami', 'grp_goodliving', 'Small Kasa');
+INSERT INTO properties (id, account_id, group_id, name) VALUES ('prop_studio', 'acc_rami', 'grp_goodliving', 'Private Studio');
 INSERT INTO properties (id, account_id, name) VALUES ('prop_beitrakia', 'acc_rami', 'Beit Rakia');

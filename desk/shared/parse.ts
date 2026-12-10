@@ -108,9 +108,13 @@ function normalize(body: string): string {
     .replace(/\n{3,}/g, "\n\n");
 }
 
-function addressOf(header: string): string {
-  const m = header.match(/<([^>]+)>/);
-  return (m ? m[1] : header).trim().toLowerCase();
+// The real address is the LAST <...> in the header: a display name can itself contain
+// "<x@guest.booking.com>" to pose as Booking.com. Real email ingest must still check the
+// envelope sender and SPF/DKIM before trusting the domain (see the spec).
+export function addressOf(header: string): string {
+  const all = [...header.matchAll(/<([^<>]+)>/g)];
+  const addr = all.length ? all[all.length - 1][1] : header;
+  return addr.trim().toLowerCase();
 }
 
 export function detectPlatform(from: string): Platform | null {

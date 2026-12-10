@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import PostalMime from "postal-mime";
 import { SCENARIOS } from "../shared/fixtures";
-import { parseEmail, threadKey, parseMonthDay, parseFullDate, type EmailInput } from "../shared/parse";
+import { addressOf, parseEmail, threadKey, parseMonthDay, parseFullDate, type EmailInput } from "../shared/parse";
 
 const NOW = new Date("2026-12-10T10:00:00Z");
 
@@ -98,6 +98,11 @@ describe("Booking.com", () => {
   });
   it("does not treat a lookalike domain as Booking", () => {
     const p = parseEmail({ subject: "We received this message from X", from: "x@guest.booking.com.evil.net", replyTo: "", text: "X said:\nhi", messageId: "x" }, NOW);
+    expect(p.kind).toBe("skip");
+  });
+  it("reads the real address, not one hidden in the display name", () => {
+    expect(addressOf('"Fake <123-abc@guest.booking.com>" <attacker@evil.net>')).toBe("attacker@evil.net");
+    const p = parseEmail({ subject: "We received this message from X", from: '"X <123456-abc@guest.booking.com>" <attacker@evil.net>', replyTo: "", text: "X said:\nhi", messageId: "x" }, NOW);
     expect(p.kind).toBe("skip");
   });
 });

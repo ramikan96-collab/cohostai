@@ -39,13 +39,23 @@ export function matchProperty(properties: PropertyRow[], platform: string, listi
     const title = norm(platform === "airbnb" ? p.airbnb_title : p.booking_title);
     if (title && title === l) return p.id;
   }
+  // An exact title or name wins outright: "Private Studio" is the Private Studio even though
+  // Small Kasa's Airbnb title is "Free Parking, Private Studio with Terrace".
+  for (const p of properties) {
+    if ([p.airbnb_title, p.booking_title, p.name].some((t) => norm(t) && norm(t) === l)) return p.id;
+  }
+  // The listing contains a known title or name: the longest one wins.
+  let best: { id: string; len: number } | null = null;
   for (const p of properties) {
     for (const t of [p.airbnb_title, p.booking_title, p.name]) {
       const n = norm(t);
-      if (n && (n === l || l.includes(n) || n.includes(l))) return p.id;
+      if (n && l.includes(n) && (!best || n.length > best.len)) best = { id: p.id, len: n.length };
     }
   }
-  return null;
+  if (best) return best.id;
+  // A known title contains the (shortened) listing: only when exactly one property fits.
+  const loose = properties.filter((p) => [p.airbnb_title, p.booking_title, p.name].some((t) => norm(t).includes(l)));
+  return loose.length === 1 ? loose[0].id : null;
 }
 
 async function findConversation(db: D1Database, accountId: string, p: ParsedEmail, key: string): Promise<ConversationRow | null> {
@@ -65,11 +75,14 @@ async function findConversation(db: D1Database, accountId: string, p: ParsedEmai
   if (!p.guestName) return null;
   // Same guest, same arrival date (Airbnb's confirmation email carries no listing title).
   if (p.checkIn) {
-    const byDate = await db
-      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND platform = ? AND lower(guest_name) = lower(?) AND check_in = ? ORDER BY last_message_at DESC LIMIT 1`)
+    // Two guests with the same first name arriving the same day: attach to neither, so the
+    // wrong guest is never marked booked (booked guests get Wi-Fi and arrival facts).
+    const { results: byDate } = await db
+      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND platform = ? AND lower(guest_name) = lower(?) AND check_in = ? ORDER BY last_message_at DESC LIMIT 2`)
       .bind(accountId, p.platform, p.guestName, p.checkIn)
-      .first<ConversationRow>();
-    if (byDate) return byDate;
+      .all<ConversationRow>();
+    if (byDate.length === 1) return byDate[0];
+    if (byDate.length > 1) return null;
   }
   // Same guest and listing, recent, when the email has no dates.
   if (!p.checkIn && p.listingTitle) {

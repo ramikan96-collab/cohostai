@@ -257,6 +257,13 @@ function Composer({ conversationId, me, initialDraft, onChanged }: { conversatio
             <p dir="auto" className="mt-1.5 whitespace-pre-wrap text-sm leading-snug text-muted">
               {reply.trim() === draft.reply.trim() ? draft.reply_host_language : "You edited the reply. Write it again to refresh this copy."}
             </p>
+            {draft.notes && draft.notes.length > 0 && (
+              <ul className="mt-3 space-y-1 rounded-control bg-wait-wash px-3 py-2 text-[13px] leading-snug text-ink" aria-label="Check before sending">
+                {draft.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       ) : (
@@ -265,7 +272,7 @@ function Composer({ conversationId, me, initialDraft, onChanged }: { conversatio
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
           rows={2}
-          placeholder="What should the reply say? Any language. Leave empty and Claude answers what's open."
+          placeholder="What should the reply say? Any language. Leave empty and the AI answers what's open."
           className={`${inputCls} resize-none`}
           aria-label="What the reply should say"
         />
@@ -302,8 +309,8 @@ function Composer({ conversationId, me, initialDraft, onChanged }: { conversatio
             <Button kind="quiet" onClick={() => setPasting(true)} disabled={busy !== null} className="shrink-0">
               Paste
             </Button>
-            <Button onClick={writeDraft} disabled={busy !== null || !me.claude_ready} className="flex-1">
-              {busy === "draft" ? "Claude is writing" : me.claude_ready ? "Write a reply" : "Claude not connected yet"}
+            <Button onClick={writeDraft} disabled={busy !== null || !me.ai_ready} className="flex-1">
+              {busy === "draft" ? "Writing" : me.ai_ready ? "Write a reply" : "AI not connected yet"}
             </Button>
           </>
         )}
@@ -344,7 +351,7 @@ function PasteSheet({ conversationId, onClose, onDone }: { conversationId: strin
   }
   return (
     <Sheet onClose={onClose} title="Paste a message">
-      <p className="text-sm text-muted">For messages that never reached email, so Claude still sees the whole chat.</p>
+      <p className="text-sm text-muted">For messages that never reached email, so the AI still sees the whole chat.</p>
       <div className="mt-3 flex gap-2" role="radiogroup" aria-label="Who wrote it">
         {(["guest", "host"] as const).map((r) => (
           <button key={r} role="radio" aria-checked={role === r} onClick={() => setRole(r)}

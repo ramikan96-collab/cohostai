@@ -2,17 +2,20 @@ import { useEffect, useState } from "react";
 import { api, type Property } from "../api";
 import { Button, ErrorNote, Field, Spinner, inputCls } from "../components/ui";
 
-const FIELDS: { key: keyof Property; label: string; hint?: string; long?: boolean; secret?: boolean }[] = [
+type FieldKey = Exclude<keyof Property, "id" | "group_id" | "group_name">;
+const FIELDS: { key: FieldKey; label: string; hint?: string; long?: boolean; tall?: boolean; secret?: boolean }[] = [
   { key: "name", label: "Name" },
   { key: "airbnb_title", label: "Airbnb listing title", hint: "Exactly as it appears in Airbnb emails, so messages find this property." },
   { key: "booking_title", label: "Booking.com property name", hint: "Exactly as it appears in Booking.com emails." },
   { key: "check_in_time", label: "Check-in time", hint: "For example: from 15:00, self check-in with a lockbox." },
   { key: "check_out_time", label: "Check-out time" },
   { key: "wifi_name", label: "Wi-Fi name" },
-  { key: "wifi_password", label: "Wi-Fi password", hint: "Claude only shares it with booked guests.", secret: true },
+  { key: "wifi_password", label: "Wi-Fi password", hint: "The AI only sees it for booked guests.", secret: true },
   { key: "parking", label: "Parking", long: true },
   { key: "house_rules", label: "House rules", long: true },
   { key: "extra_info", label: "Anything else guests ask about", hint: "Directions, shelter, beach, shops, early check-in policy, pets.", long: true },
+  { key: "knowledge", label: "What the AI knows about this unit", hint: "Filled in from the guest-reply skill. Importing the skill again replaces it.", long: true, tall: true },
+  { key: "booked_only", label: "Only for booked guests", hint: "Arrival steps and keys. The AI sees this only once the guest has booked.", long: true, tall: true },
 ];
 
 export function Properties({ openId }: { openId?: string }) {
@@ -35,9 +38,29 @@ export function Properties({ openId }: { openId?: string }) {
     <>
       <header className="px-4 pt-5 pb-2">
         <h1 className="text-[28px] font-semibold leading-tight">Properties</h1>
-        <p className="mt-1 text-[15px] text-muted">What Claude knows about each place when it writes a reply.</p>
+        <p className="mt-1 text-[15px] text-muted">What the AI knows about each place when it writes a reply.</p>
       </header>
-      <ul className="mt-3 divide-y divide-line border-y border-line bg-paper">
+      {groupsOf(list).map(([group, units]) => (
+        <section key={group || "_single"} className="mt-3">
+          {group && <h2 className="px-4 pb-1.5 text-[13px] font-medium text-muted">{group}: {units.length} units, the AI knows all of them</h2>}
+          <PropertyList list={units} />
+        </section>
+      ))}
+      <AddProperty onAdded={load} />
+    </>
+  );
+}
+
+// Keeps the database order (grouped units first) and gathers units under their group name.
+function groupsOf(list: Property[]): [string, Property[]][] {
+  const out = new Map<string, Property[]>();
+  for (const p of list) out.set(p.group_name, [...(out.get(p.group_name) ?? []), p]);
+  return [...out.entries()];
+}
+
+function PropertyList({ list }: { list: Property[] }) {
+  return (
+      <ul className="divide-y divide-line border-y border-line bg-paper">
         {list.map((p) => {
           const filled = FIELDS.filter((f) => f.key !== "name" && String(p[f.key] ?? "").trim()).length;
           return (
@@ -57,8 +80,6 @@ export function Properties({ openId }: { openId?: string }) {
           );
         })}
       </ul>
-      <AddProperty onAdded={load} />
-    </>
   );
 }
 
@@ -102,7 +123,7 @@ function PropertyForm({ property, onSaved }: { property: Property; onSaved: () =
     setState("saving");
     setError(null);
     try {
-      const { id, ...fields } = form;
+      const { id, group_id: _g, group_name: _n, ...fields } = form;
       await api(`/properties/${id}`, { method: "PATCH", body: fields });
       setState("saved");
       onSaved();
@@ -116,11 +137,12 @@ function PropertyForm({ property, onSaved }: { property: Property; onSaved: () =
     <div className="px-4 pt-4">
       <a href="#/properties" className="text-sm font-medium text-indigo">All properties</a>
       <h1 className="mt-2 text-[24px] font-semibold leading-tight">{property.name}</h1>
+      {property.group_name && <p className="mt-0.5 text-sm text-muted">Part of {property.group_name}</p>}
       <div className="mt-5 space-y-4">
         {FIELDS.map((f) => (
           <Field key={f.key} label={f.label} hint={f.hint}>
             {f.long ? (
-              <textarea dir="auto" rows={3} value={form[f.key]} onChange={(e) => { setForm({ ...form, [f.key]: e.target.value }); setState("idle"); }} className={`${inputCls} resize-y`} />
+              <textarea dir="auto" rows={f.tall ? 10 : 3} value={form[f.key]} onChange={(e) => { setForm({ ...form, [f.key]: e.target.value }); setState("idle"); }} className={`${inputCls} resize-y`} />
             ) : (
               <div className="flex gap-2">
                 <input

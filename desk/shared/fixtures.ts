@@ -198,6 +198,14 @@ export const SCENARIOS: Scenario[] = [
     ],
   },
   {
+    id: "airbnb-upsell",
+    label: "Airbnb: Lior asks about 3 guests and a dog for 5 nights (load on Small Kasa: should offer Big Kasa)",
+    platform: "airbnb",
+    emails: (ctx) => [
+      airbnbMessage(ctx, "Lior", 20, 5, ["Hi, we are 3 adults with a medium dog, looking at 5 nights. Is that ok here? And how much would it be?"], 25, rand(36)),
+    ],
+  },
+  {
     id: "booking-turkish",
     label: "Booking: Mehmet asks how to get there from the airport (Turkish)",
     platform: "booking",

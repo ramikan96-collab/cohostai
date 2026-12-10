@@ -27,13 +27,16 @@ describe("test phase: nothing can be sent", () => {
       expect(s, f).not.toMatch(/cloudflare:email|EmailMessage|cloudflare:sockets|\bconnect\(|smtp|nodemailer|resend\.com|sendgrid|mailchannels|gmail\.googleapis/i);
     }
   });
-  it("the only outside service the worker calls is Claude", () => {
+  it("the only outside service the worker uses is Workers AI, through its binding", () => {
     for (const { f, s } of source) {
       const urls = s.match(/https?:\/\/[^\s"'`)]+/g) ?? [];
       const outside = urls.filter((u) => !/airbnb\.com|booking\.com|cohostai\.test/.test(u));
       expect(outside, f).toEqual([]);
       expect(s, f).not.toMatch(/\bfetch\(/);
+      expect(s, f).not.toMatch(/@anthropic-ai|from ["']openai["']/);
     }
+    const cfg = readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/\/\/.*$/gm, "");
+    expect(cfg).toMatch(/"ai":\s*\{\s*"binding":\s*"AI"/);
   });
   it("send endpoint never marks a message delivered", () => {
     const cfg = source.find(({ f }) => f.endsWith(join("worker", "config.ts")))!.s;

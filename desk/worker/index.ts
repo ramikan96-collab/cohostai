@@ -4,8 +4,7 @@ import { ingestRawEmail, matchProperty, newId } from "./ingest";
 import { writeDraft, DraftError } from "./draft";
 import { SCENARIOS } from "../shared/fixtures";
 import { isTone, LANGUAGES, TONES } from "../shared/tones";
-import { SENDING_ENABLED } from "./config";
-
+import { DAILY_DRAFT_LIMIT, SENDING_ENABLED } from "./config";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -19,14 +18,26 @@ const text = (v: unknown, max = 4000) => (typeof v === "string" ? v.slice(0, max
 
 // ─── Account ────────────────────────────────────────────────────────────────
 
+// Drafts written today (UTC), for the free-AI daily cap.
+async function draftsToday(db: D1Database, accountId: string): Promise<number> {
+  const since = new Date().toISOString().slice(0, 10);
+  const row = await db.prepare("SELECT count(*) AS n FROM usage_events WHERE account_id = ? AND kind = 'draft' AND created_at >= ?").bind(accountId, since).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 app.get("/me", async (c) => {
   const id = c.get("accountId");
-  const settings = await c.env.DB.prepare("SELECT host_name, host_language, default_tone, signature FROM settings WHERE account_id = ?").bind(id).first();
+  const [settings, today] = await Promise.all([
+    c.env.DB.prepare("SELECT host_name, host_language, default_tone, signature FROM settings WHERE account_id = ?").bind(id).first(),
+    draftsToday(c.env.DB, id),
+  ]);
   return c.json({
     account_id: id,
     settings,
     sending_enabled: SENDING_ENABLED,
-    claude_ready: Boolean(c.env.ANTHROPIC_API_KEY),
+    ai_ready: Boolean(c.env.AI),
+    drafts_today: today,
+    draft_limit: DAILY_DRAFT_LIMIT,
     tones: Object.fromEntries(Object.entries(TONES).map(([k, v]) => [k, v.label])),
     languages: LANGUAGES,
   });
@@ -58,11 +69,16 @@ app.patch("/settings", async (c) => {
 
 // ─── Properties ─────────────────────────────────────────────────────────────
 
-const PROPERTY_FIELDS = ["name", "airbnb_title", "booking_title", "check_in_time", "check_out_time", "wifi_name", "wifi_password", "parking", "house_rules", "extra_info"] as const;
+const PROPERTY_FIELDS = ["name", "airbnb_title", "booking_title", "check_in_time", "check_out_time", "wifi_name", "wifi_password", "parking", "house_rules", "extra_info", "knowledge", "booked_only"] as const;
+const LONG_FIELDS = new Set(["knowledge", "booked_only"]);
 
 app.get("/properties", async (c) => {
   const { results } = await c.env.DB
-    .prepare(`SELECT id, ${PROPERTY_FIELDS.join(", ")} FROM properties WHERE account_id = ? ORDER BY created_at`)
+    .prepare(
+      `SELECT ${PROPERTY_FIELDS.map((f) => `p.${f}`).join(", ")}, p.id, p.group_id, coalesce(g.name, '') AS group_name
+       FROM properties p LEFT JOIN property_groups g ON g.id = p.group_id AND g.account_id = p.account_id
+       WHERE p.account_id = ? ORDER BY g.name IS NULL, g.name, p.created_at`,
+    )
     .bind(c.get("accountId"))
     .all();
   return c.json({ properties: results });
@@ -86,7 +102,7 @@ app.patch("/properties/:id", async (c) => {
     if (typeof b[f] === "string") {
       if (f === "name" && !(b[f] as string).trim()) return c.json({ error: "A property needs a name." }, 400);
       sets.push(`${f} = ?`);
-      values.push(text(b[f], 2000));
+      values.push(text(b[f], LONG_FIELDS.has(f) ? 8000 : 2000));
     }
   }
   if (!sets.length) return c.json({ ok: true });
@@ -183,12 +199,23 @@ app.post("/conversations/:id/draft", async (c) => {
   const b = await c.req.json<{ tone?: string; instructions?: string }>();
   const settings = await db.prepare("SELECT host_name, host_language, default_tone, signature FROM settings WHERE account_id = ?").bind(accountId).first<{ host_name: string; host_language: string; default_tone: string; signature: string }>();
   const tone = isTone(b.tone) ? b.tone : isTone(settings?.default_tone) ? settings.default_tone : "warm";
-  const [history, property] = await Promise.all([
+  if ((await draftsToday(db, accountId)) >= DAILY_DRAFT_LIMIT) {
+    return c.json({ error: `Today's ${DAILY_DRAFT_LIMIT} free drafts are used up. More tomorrow, or write this one yourself.` }, 429);
+  }
+  type Row = Record<string, string | null>;
+  const [history, unit] = await Promise.all([
     db.prepare("SELECT role, body, sent_at FROM messages WHERE conversation_id = ? AND account_id = ? ORDER BY sent_at, created_at").bind(conv.id, accountId).all<{ role: "guest" | "host" | "system"; body: string; sent_at: string }>(),
-    conv.property_id ? db.prepare("SELECT * FROM properties WHERE id = ? AND account_id = ?").bind(conv.property_id, accountId).first<Record<string, string>>() : Promise.resolve(null),
+    conv.property_id ? db.prepare("SELECT * FROM properties WHERE id = ? AND account_id = ?").bind(conv.property_id, accountId).first<Row>() : Promise.resolve(null),
   ]);
+  // The unit's house (rules + shared facts) and its sibling units, so upsells can name them.
+  const [group, siblings] = unit?.group_id
+    ? await Promise.all([
+        db.prepare("SELECT * FROM property_groups WHERE id = ? AND account_id = ?").bind(unit.group_id, accountId).first<Row>(),
+        db.prepare("SELECT * FROM properties WHERE group_id = ? AND account_id = ? AND id != ? ORDER BY created_at").bind(unit.group_id, accountId, unit.id).all<Row>().then((r) => r.results),
+      ])
+    : [null, []];
   try {
-    const out = await writeDraft(c.env.ANTHROPIC_API_KEY, c.env.DRAFT_MODEL, {
+    const out = await writeDraft(c.env.AI, c.env.DRAFT_MODEL, {
       hostName: settings?.host_name ?? "",
       hostLanguage: settings?.host_language ?? "en",
       signature: settings?.signature ?? "",
@@ -199,9 +226,11 @@ app.post("/conversations/:id/draft", async (c) => {
       guestName: conv.guest_name,
       checkIn: conv.check_in,
       checkOut: conv.check_out,
-      property,
+      unit,
+      group,
+      siblings,
       history: history.results,
-    });
+    }, (c.env.DRAFT_THINKING as string) === "on");
     const id = newId("draft");
     await db.batch([
       db.prepare("INSERT INTO drafts (id, account_id, conversation_id, tone, instructions, guest_language, reply, reply_host_language, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -209,7 +238,7 @@ app.post("/conversations/:id/draft", async (c) => {
       db.prepare("INSERT INTO usage_events (id, account_id, kind, input_tokens, output_tokens) VALUES (?, ?, 'draft', ?, ?)")
         .bind(newId("use"), accountId, out.input_tokens, out.output_tokens),
     ]);
-    return c.json({ draft: { id, tone, guest_language: out.guest_language, reply: out.reply, reply_host_language: out.reply_host_language } });
+    return c.json({ draft: { id, tone, guest_language: out.guest_language, reply: out.reply, reply_host_language: out.reply_host_language, notes: out.notes } });
   } catch (e) {
     if (e instanceof DraftError) return c.json({ error: e.message }, e.status);
     throw e;

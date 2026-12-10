@@ -12,15 +12,21 @@
     {
       "binding": "DB",
       "database_name": "cohostai-desk",
+      "database_id": "c953bf8f-fce9-46a7-a368-7715d22ecc13",
       "migrations_dir": "migrations"
     }
   ],
   // TEST PHASE: there is deliberately no send_email binding and no SMTP code.
   // test/safety.test.ts fails the build if either appears.
+  // Drafting runs on Workers AI's free daily allowance. Model chosen 2026-12-10 with
+  // scripts/eval-models.mjs: Qwen 3.8 27B wrote the best Hebrew and followed the upsell rules.
+  "ai": { "binding": "AI", "remote": true },
   "vars": {
-    "DRAFT_MODEL": "claude-opus-5-5",
+    "DRAFT_MODEL": "@cf/qwen/qwen3.8-27b",
+    "DRAFT_THINKING": "off",
     "SENDING_ENABLED": "false"
   },
-  "secrets": { "required": ["DESK_PASSCODE", "ANTHROPIC_API_KEY"] },
+  // DESK_PASSCODE is a secret Rami sets himself: npx wrangler secret put DESK_PASSCODE
+  // Without it (or under 16 characters) login answers 503 and the desk stays locked.
   "observability": { "enabled": true }
 }

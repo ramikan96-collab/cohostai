@@ -1,3 +1,5 @@
 # Copy to .dev.vars for local dev. Never commit real values.
+# At least 16 characters, or login answers "not set up yet".
 DESK_PASSCODE=pick-a-local-passcode
-ANTHROPIC_API_KEY=
+# Optional: try another Workers AI model locally (see scripts/eval-models.mjs).
+# DRAFT_MODEL=@cf/qwen/qwen3.8-27b

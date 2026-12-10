@@ -4,6 +4,10 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 export const SESSION_COOKIE = "desk_session";
 const SESSION_DAYS = 30;
 const MAX_FAILURES = 10; // per IP per 15 minutes
+// No global cap on purpose: it would let anyone lock the host out. Spread-out guessing is
+// handled by counting IPv6 attackers per /64 network (one customer's whole block) and by the
+// passcode length: 16+ characters is far beyond reach at 10 tries per network per 15 minutes.
+const MIN_PASSCODE = 16;
 
 // Single-host phase: the passcode unlocks Rami's account. Sign-up for other hosts comes later.
 export const DEFAULT_ACCOUNT_ID = "acc_rami";
@@ -28,31 +32,48 @@ function randomToken(): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-const clientIp = (c: Context<AppEnv>) => c.req.header("cf-connecting-ip") ?? "local";
+// The address failures are counted against: the IPv4 address, or the IPv6 /64 network, since
+// one IPv6 customer can rotate through billions of addresses inside their /64.
+export function rateKey(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+const clientIp = (c: Context<AppEnv>) => rateKey(c.req.header("cf-connecting-ip") ?? "local");
 
 export async function login(c: Context<AppEnv>) {
   const db = c.env.DB;
   const ip = clientIp(c);
   const since = new Date(Date.now() - 15 * 60_000).toISOString();
-  const failures = await db
-    .prepare("SELECT count(*) AS n FROM login_failures WHERE ip = ? AND created_at > ?")
-    .bind(ip, since)
-    .first<{ n: number }>();
-  if ((failures?.n ?? 0) >= MAX_FAILURES) {
-    return c.json({ error: "Too many tries. Wait 15 minutes." }, 429);
+  const expected = c.env.DESK_PASSCODE;
+  if (!expected || expected.length < MIN_PASSCODE) {
+    return c.json({ error: `The desk passcode is not set up yet (it needs at least ${MIN_PASSCODE} characters).` }, 503);
   }
 
+  // Count this attempt before checking the passcode, in one statement, so parallel requests
+  // cannot all slip under the limit. The row is removed again if the passcode is right.
+  const attempt = await db
+    .prepare(
+      `INSERT INTO login_failures (ip) SELECT ?
+       WHERE (SELECT count(*) FROM login_failures WHERE ip = ? AND created_at > ?) < ?`,
+    )
+    .bind(ip, ip, since, MAX_FAILURES)
+    .run();
+  if (!attempt.meta.changes) return c.json({ error: "Too many tries. Wait 15 minutes." }, 429);
+
   const body = await c.req.json<{ passcode?: string }>().catch(() => ({} as { passcode?: string }));
-  const expected = c.env.DESK_PASSCODE;
-  if (!expected) return c.json({ error: "The desk passcode is not set up yet." }, 503);
   if (!body.passcode || !(await safeEqual(body.passcode, expected))) {
-    await db.prepare("INSERT INTO login_failures (ip) VALUES (?)").bind(ip).run();
     return c.json({ error: "Wrong passcode." }, 401);
   }
 
   const token = randomToken();
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
   await db.batch([
+    db.prepare("DELETE FROM login_failures WHERE rowid = ?").bind(attempt.meta.last_row_id),
     db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(new Date().toISOString()),
     db.prepare("DELETE FROM login_failures WHERE created_at < ?").bind(since),
     db
