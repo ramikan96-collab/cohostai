@@ -69,10 +69,10 @@ export async function login(c: Context<AppEnv>) {
   const given = typeof body.passcode === "string" ? body.passcode : "";
   let accountId: string | null = null;
   let capAt: Date | null = null; // a phone code's session ends with the session that made the code
-  // An 8-digit phone code from Settings on a logged-in desk: works once, for 10 minutes. Deleting
+  // A 10-digit phone code from Settings on a logged-in desk: works once, for 10 minutes. Deleting
   // it in the same statement that reads it means two tries with one code cannot both get in.
   const digits = given.replace(/[\s-]/g, "");
-  if (/^\d{8}$/.test(digits)) {
+  if (/^\d{10}$/.test(digits)) {
     const hit = await db
       .prepare("DELETE FROM login_codes WHERE code_hash = ? AND expires_at > ? RETURNING account_id, session_expires_at")
       .bind(await sha256Hex(`code:${digits}`), new Date().toISOString())
@@ -111,17 +111,21 @@ export async function login(c: Context<AppEnv>) {
 }
 
 const CODE_MINUTES = 10;
-const MAX_CODE_GUESSES = 20; // wrong 8-digit tries, from anywhere, before a live code is thrown away
+const MAX_CODE_GUESSES = 500; // wrong code tries, from anywhere, before a live code is thrown away
 
-// A one-time 8-digit code that logs another device (the host's phone) into this account.
+// A one-time 10-digit code that logs another device (the host's phone) into this account.
 // Only one code is live per account; asking again replaces it.
 export async function createLoginCode(c: Context<AppEnv>) {
   const db = c.env.DB;
   const accountId = c.get("accountId");
-  const buf = new Uint32Array(1);
-  do crypto.getRandomValues(buf);
-  while (buf[0] >= 4_200_000_000); // a multiple of 10^8, so every code is equally likely
-  const code = String(buf[0] % 100_000_000).padStart(8, "0");
+  // 10 digits: two 5-digit halves, each drawn below a multiple of 10^5 so every code is equally likely.
+  const half = () => {
+    const buf = new Uint32Array(1);
+    do crypto.getRandomValues(buf);
+    while (buf[0] >= 4_294_900_000);
+    return String(buf[0] % 100_000).padStart(5, "0");
+  };
+  const code = half() + half();
   const expires = new Date(Date.now() + CODE_MINUTES * 60_000).toISOString();
   await db.batch([
     db.prepare("DELETE FROM login_codes WHERE account_id = ? OR expires_at < ?").bind(accountId, new Date().toISOString()),

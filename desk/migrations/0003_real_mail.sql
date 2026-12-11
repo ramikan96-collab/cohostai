@@ -12,7 +12,7 @@ CREATE TABLE mailbox_keys (
   last_used_at TEXT
 );
 
--- One-time 8-digit codes to log a phone in from a desk that is already logged in. 10 minutes each.
+-- One-time phone codes (10 digits) to log a phone in from a desk that is already logged in. 10 minutes each.
 -- session_expires_at: the phone's session ends no later than the session that made the code, so a
 -- code cannot stretch a login forever.
 CREATE TABLE login_codes (

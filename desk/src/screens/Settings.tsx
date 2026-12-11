@@ -138,7 +138,7 @@ function PhoneLogin() {
       </p>
       {code ? (
         <div className="mt-3 rounded-control bg-linen px-4 py-3 text-center">
-          <p dir="ltr" className="text-[30px] font-bold tracking-[0.12em] tabular-nums">{code.code.slice(0, 4)} {code.code.slice(4)}</p>
+          <p dir="ltr" className="text-[30px] font-bold tracking-[0.12em] tabular-nums">{code.code.slice(0, 5)} {code.code.slice(5)}</p>
           <p className="mt-1 text-[12.5px] text-muted">Works once, until {new Date(code.expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>
         </div>
       ) : null}

@@ -23,23 +23,89 @@ export function header(head: string, name: string): string {
 
 const PLATFORM_DOMAIN = /(?:^|\.)(airbnb\.com|booking\.com)$/;
 
-// True when Gmail's own check (the top Authentication-Results header, which Gmail adds above every
-// header the sender wrote) found a valid DKIM signature from the same platform the From address
-// names, or a DMARC pass for it. A sender cannot forge Gmail's verdict: their own copies of this
-// header sit below Gmail's.
+// A header value with its comments "( )" and quoted strings blanked out (nested comments and
+// backslash escapes handled), so text hidden in either can never pose as a result or a property.
+export function bareTokens(value: string): string {
+  let out = "";
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "\\" && (quoted || depth > 0)) {
+      i++;
+      continue;
+    }
+    if (quoted) {
+      if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      out += " ";
+      continue;
+    }
+    if (depth > 0) {
+      if (ch === ")") depth--;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// The headers in order, top first (folded lines already joined by headerBlock).
+function headerList(head: string): { name: string; value: string }[] {
+  const list: { name: string; value: string }[] = [];
+  for (const line of head.split(/\r?\n/)) {
+    const m = /^([!-9;-~]+):[ \t]*(.*)$/.exec(line);
+    if (m) list.push({ name: m[1].toLowerCase(), value: m[2] });
+  }
+  return list;
+}
+
+// True only when Gmail itself vouches that the platform the From address names (airbnb.com or
+// booking.com) sent this email:
+// - Gmail's verdict is the first Authentication-Results header, and the only headers above it are
+//   Google's own: every Received line above it was written by Google, and one is Gmail taking the
+//   mail in ("by mx.google.com"). Copies a sender wrote sit below Gmail's and are never read.
+// - Its authserv-id is exactly mx.google.com, and one result, read outside comments and quoted
+//   strings, is dkim=pass with header.d or header.i of that platform, or dmarc=pass for it.
 export function signedByPlatform(raw: string): boolean {
-  const head = headerBlock(raw);
-  const from = /@([a-z0-9.-]+)>?\s*$/i.exec(header(head, "from"))?.[1]?.toLowerCase() ?? "";
+  const list = headerList(headerBlock(raw));
+  const froms = list.filter((h) => h.name === "from");
+  if (froms.length !== 1) return false;
+  const from = /@([a-z0-9.-]+)>?\s*$/i.exec(froms[0].value)?.[1]?.toLowerCase() ?? "";
   const platform = PLATFORM_DOMAIN.exec(from)?.[1];
   if (!platform) return false;
-  const first = /^Authentication-Results:[ \t]*(.*)$/im.exec(head)?.[1] ?? "";
-  if (!/^mx\.google\.com;/i.test(first)) return false;
-  const passes = (domain: string | undefined) => Boolean(domain) && PLATFORM_DOMAIN.exec(domain!.toLowerCase())?.[1] === platform;
-  for (const part of first.split(";")) {
-    const dkim = /\bdkim=pass\b.*?\bheader\.(?:i|d)=@?([a-z0-9.-]+)/i.exec(part);
-    if (dkim && passes(dkim[1])) return true;
-    const dmarc = /\bdmarc=pass\b.*?\bheader\.from=([a-z0-9.-]+)/i.exec(part);
-    if (dmarc && passes(dmarc[1])) return true;
+
+  let gmailTookIt = false;
+  let verdict: string | null = null;
+  for (const h of list) {
+    if (h.name === "received") {
+      const by = /(?:^|\s)by\s+(\S+)/i.exec(bareTokens(h.value))?.[1]?.toLowerCase().replace(/[.;]+$/, "") ?? "";
+      if (by === "mx.google.com") gmailTookIt = true;
+      else if (!by.startsWith("2002:") && !by.endsWith(".google.com")) return false; // someone else's hop above the verdict
+      continue;
+    }
+    if (h.name === "authentication-results") {
+      verdict = h.value;
+      break;
+    }
+  }
+  if (!verdict || !gmailTookIt) return false;
+
+  const parts = bareTokens(verdict).split(";").map((p) => p.trim());
+  if (parts[0].toLowerCase() !== "mx.google.com") return false;
+  const prop = (seg: string, name: string) => new RegExp(`(?:^|\\s)${name}=@?([a-z0-9.-]+)(?=\\s|$)`, "i").exec(seg)?.[1]?.toLowerCase();
+  const ours = (domain: string | undefined) => Boolean(domain) && PLATFORM_DOMAIN.exec(domain!)?.[1] === platform;
+  for (const seg of parts.slice(1)) {
+    if (/^dkim=pass(?:\s|$)/i.test(seg) && (ours(prop(seg, "header\\.d")) || ours(prop(seg, "header\\.i")))) return true;
+    if (/^dmarc=pass(?:\s|$)/i.test(seg) && ours(prop(seg, "header\\.from"))) return true;
   }
   return false;
 }
