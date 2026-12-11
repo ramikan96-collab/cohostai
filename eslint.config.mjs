@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // The guest desk is its own Cloudflare app with its own checks.
+    "desk/**",
   ]),
 ]);
 
