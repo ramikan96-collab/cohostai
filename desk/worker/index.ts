@@ -206,7 +206,7 @@ app.get("/conversations", async (c) => {
   const { results } = await c.env.DB
     .prepare(
       `SELECT c.id, c.platform, c.guest_name, c.listing_title, c.check_in, c.check_out, c.status, c.needs_reply, c.unread, c.is_test,
-              c.last_message_at, c.last_preview, c.property_id, c.tags, p.name AS property_name, p.calendar_unit_id
+              c.last_message_at, c.last_preview, c.property_id, c.tags, c.booking_number, p.name AS property_name, p.calendar_unit_id
        FROM conversations c LEFT JOIN properties p ON p.id = c.property_id AND p.account_id = c.account_id
        WHERE c.account_id = ? ${where} ORDER BY c.last_message_at DESC LIMIT 200`,
     )
@@ -247,9 +247,9 @@ app.get("/conversations/:id", async (c) => {
     if (!conv.is_test && conv.check_in) {
       // Same rule as the inbox: the stay counts only if no other chat could be it.
       const { results: rivals } = await c.env.DB
-        .prepare("SELECT c.id, c.platform, c.guest_name, c.check_in, p.calendar_unit_id FROM conversations c JOIN properties p ON p.id = c.property_id AND p.account_id = c.account_id WHERE c.account_id = ? AND c.is_test = 0 AND c.check_in = ? AND p.calendar_unit_id = ?")
+        .prepare("SELECT c.id, c.platform, c.guest_name, c.check_in, c.booking_number, p.calendar_unit_id FROM conversations c JOIN properties p ON p.id = c.property_id AND p.account_id = c.account_id WHERE c.account_id = ? AND c.is_test = 0 AND c.check_in = ? AND p.calendar_unit_id = ?")
         .bind(accountId, conv.check_in, conv.calendar_unit_id)
-        .all<{ id: string; platform: string; guest_name: string; check_in: string | null; calendar_unit_id: string | null }>();
+        .all<{ id: string; platform: string; guest_name: string; check_in: string | null; booking_number: string | null; calendar_unit_id: string | null }>();
       stay = uniqueMatches(rivals, cal.stays).get(conv.id) ?? null;
     }
   }
@@ -301,9 +301,9 @@ app.get("/stays", async (c) => {
   const stays = cal.stays.filter((s) => byCalendarUnit.has(s.unitId) && s.checkIn < to && s.checkOut >= from);
   // Open the guest's chat from the stay when the desk has one.
   const { results: convs } = await c.env.DB
-    .prepare("SELECT c.id, c.platform, c.guest_name, c.check_in, p.calendar_unit_id FROM conversations c JOIN properties p ON p.id = c.property_id AND p.account_id = c.account_id WHERE c.account_id = ? AND c.is_test = 0 AND c.check_in >= ? AND c.check_in < ?")
+    .prepare("SELECT c.id, c.platform, c.guest_name, c.check_in, c.booking_number, p.calendar_unit_id FROM conversations c JOIN properties p ON p.id = c.property_id AND p.account_id = c.account_id WHERE c.account_id = ? AND c.is_test = 0 AND c.check_in >= ? AND c.check_in < ?")
     .bind(accountId, new Date(Date.parse(`${from}T00:00:00Z`) - 62 * 86_400_000).toISOString().slice(0, 10), to)
-    .all<{ id: string; platform: string; guest_name: string; check_in: string | null; calendar_unit_id: string | null }>();
+    .all<{ id: string; platform: string; guest_name: string; check_in: string | null; booking_number: string | null; calendar_unit_id: string | null }>();
   const chatOf = new Map<string, string>();
   for (const [chatId, s] of uniqueMatches(convs, cal.stays)) chatOf.set(s.id, chatId);
   return c.json({

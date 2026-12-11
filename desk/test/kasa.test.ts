@@ -111,6 +111,11 @@ const stay = (over: Partial<CalendarStay>): CalendarStay => ({
 
 describe("finding a chat's stay", () => {
   const conv = { platform: "airbnb", guest_name: "Emma", check_in: "2026-12-20" };
+  it("a different reservation number on the chat means a different guest", () => {
+    expect(matchStay({ ...conv, booking_number: "x" }, "small-kasa", [stay({})])?.id).toBe("abnb-X");
+    expect(matchStay({ ...conv, booking_number: "HM-999" }, "small-kasa", [stay({})])).toBeNull();
+    expect(matchStay({ ...conv, booking_number: "HM-999" }, "small-kasa", [stay({ ref: null })])?.id).toBe("abnb-X");
+  });
   it("a stay two chats could be belongs to neither (code review)", () => {
     const chat = (id: string, guest_name: string) => ({ id, platform: "airbnb", guest_name, check_in: "2026-12-20", calendar_unit_id: "small-kasa" });
     expect([...uniqueMatches([chat("c1", "Emma")], [stay({})]).keys()]).toEqual(["c1"]);

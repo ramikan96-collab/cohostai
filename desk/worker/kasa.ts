@@ -197,22 +197,28 @@ function firstName(name: string | null | undefined): string {
 // first name, and only when exactly one stay fits. A wrong match would show a guest the
 // booked-only facts (Wi-Fi, arrival steps), so when in doubt there is no match.
 export function matchStay(
-  conv: { platform: string; guest_name: string; check_in: string | null },
+  conv: { platform: string; guest_name: string; check_in: string | null; booking_number?: string | null },
   unitId: string | null,
   stays: CalendarStay[],
 ): CalendarStay | null {
   if (!unitId || !conv.check_in) return null;
   const name = firstName(conv.guest_name);
   if (!name || name === "airbnb" || name === "booking") return null;
+  // When both sides carry a reservation number, it must be the same one: a name and a day
+  // alone could be a different guest.
+  const ref = (v: string | null | undefined) => (v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const ours = ref(conv.booking_number);
   const hits = stays.filter(
-    (s) => s.kind === "booking" && s.unitId === unitId && s.channel === conv.platform && s.checkIn === conv.check_in && firstName(s.guest) === name,
+    (s) =>
+      s.kind === "booking" && s.unitId === unitId && s.channel === conv.platform && s.checkIn === conv.check_in && firstName(s.guest) === name &&
+      (!ours || !ref(s.ref) || ref(s.ref) === ours),
   );
   return hits.length === 1 ? hits[0] : null;
 }
 
 // Chat to stay, both ways unique: a stay that two chats could be ("David" and "David K.", same
 // unit, same day) belongs to neither, so the guest who did not book never gets booked-only facts.
-export function uniqueMatches<T extends { id: string; platform: string; guest_name: string; check_in: string | null; calendar_unit_id: string | null }>(
+export function uniqueMatches<T extends { id: string; platform: string; guest_name: string; check_in: string | null; calendar_unit_id: string | null; booking_number?: string | null }>(
   chats: T[],
   stays: CalendarStay[],
 ): Map<string, CalendarStay> {
