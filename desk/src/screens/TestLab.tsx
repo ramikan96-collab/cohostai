@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Property } from "../api";
-import { Button, ErrorNote, Field, PlatformMark, TestModeStrip, inputCls } from "../components/ui";
+import { Button, ErrorNote, Field, Icon, PlatformMark, TestModeStrip, inputCls } from "../components/ui";
+import { useStore } from "../lib/store";
 
 interface Scenario {
   id: string;
@@ -23,6 +24,8 @@ export function TestLab() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [raw, setRaw] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const { refresh } = useStore();
 
   useEffect(() => {
     Promise.all([api<{ scenarios: Scenario[] }>("/test/scenarios"), api<{ properties: Property[] }>("/properties")])
@@ -41,6 +44,7 @@ export function TestLab() {
     const parts = [`${stored.length} of ${results.length} emails landed in the inbox.`];
     if (skipped.length) parts.push(`Not stored: ${skipped.map((r) => r.reason ?? r.status).join("; ")}.`);
     setNote({ text: parts.join(" "), link });
+    refresh();
   }
 
   async function load(id: string) {
@@ -73,11 +77,12 @@ export function TestLab() {
   }
 
   async function reset() {
-    if (!window.confirm("Delete every test guest and test reply?")) return;
+    setConfirmReset(false);
     setBusy("reset");
     try {
       await api("/test/reset", { body: {} });
       setNote({ text: "Test guests deleted." });
+      refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -86,10 +91,15 @@ export function TestLab() {
   }
 
   return (
-    <>
+    <div className="h-full overflow-y-auto">
       <TestModeStrip />
-      <header className="px-4 pt-5 pb-2">
-        <h1 className="text-[28px] font-semibold leading-tight">Test lab</h1>
+      <div className="mx-auto max-w-[720px] pb-10">
+      <header className="px-4 pt-4 pb-2 lg:pt-6">
+        <a href="#/settings" className="inline-flex items-center gap-1 text-[13px] font-semibold text-indigo">
+          <Icon name="back" className="h-4 w-4 rtl:rotate-180" strokeWidth={2.2} />
+          Settings
+        </a>
+        <h1 className="mt-2 text-[26px] font-bold tracking-[-0.02em] lg:text-[22px]">Test lab</h1>
         <p className="mt-1 text-[15px] text-muted">
           Load made-up guests in the real Airbnb and Booking.com email formats. They land in the inbox like real messages, marked test.
         </p>
@@ -112,7 +122,7 @@ export function TestLab() {
           </p>
         )}
 
-        <ul className="divide-y divide-line overflow-hidden rounded-sheet border border-line bg-paper">
+        <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-paper">
           {scenarios.map((s) => (
             <li key={s.id} className="flex items-center gap-3 px-4 py-3">
               <PlatformMark platform={s.platform} size="sm" />
@@ -124,7 +134,7 @@ export function TestLab() {
           ))}
         </ul>
 
-        <details className="rounded-sheet border border-line bg-paper px-4 py-3">
+        <details className="rounded-card border border-line bg-paper px-4 py-3">
           <summary className="cursor-pointer text-sm font-medium">Paste a real email</summary>
           <p className="mt-2 text-sm text-muted">
             In Gmail: open the email, three dots, Show original, copy everything. It is stored as a test, and nothing is replied.
@@ -135,10 +145,18 @@ export function TestLab() {
           </Button>
         </details>
 
-        <Button kind="danger" onClick={reset} disabled={busy !== null} className="w-full">
-          Delete all test guests
-        </Button>
+        {confirmReset ? (
+          <div className="flex gap-2">
+            <Button kind="quiet" onClick={() => setConfirmReset(false)} className="flex-1">Keep them</Button>
+            <Button kind="danger" onClick={reset} disabled={busy !== null} className="flex-1">Yes, delete all test guests</Button>
+          </div>
+        ) : (
+          <Button kind="danger" onClick={() => setConfirmReset(true)} disabled={busy !== null} className="w-full">
+            Delete all test guests
+          </Button>
+        )}
       </div>
-    </>
+      </div>
+    </div>
   );
 }

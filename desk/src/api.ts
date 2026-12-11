@@ -37,6 +37,7 @@ export interface ConversationSummary {
   last_preview: string;
   property_id: string | null;
   property_name: string | null;
+  tags: string[];
 }
 
 export interface Message {
@@ -55,7 +56,44 @@ export interface Draft {
   guest_language: string;
   reply: string;
   reply_host_language: string;
-  notes?: string[]; // what to check before sending (only on a freshly written draft)
+  notes?: string[]; // what to check before sending
+  tags?: string[];
+  better_unit?: string; // another unit the reply suggests instead
+  better_reason?: string;
+  checks?: { label: string; ok: boolean }[]; // the house rules the reply was checked against
+  manual?: boolean; // the host is writing this one without the AI
+}
+
+export interface CalendarStay {
+  id: string;
+  unitId: string;
+  channel: "airbnb" | "booking" | "direct" | "other";
+  kind: "booking" | "block";
+  guest: string | null;
+  checkIn: string;
+  checkOut: string;
+  nights: number;
+  checkOutKnown: boolean;
+  ref: string | null;
+  guests: number | null;
+  pet: boolean;
+  parking: boolean;
+  earlyCheckIn: string | null;
+  lateCheckOut: string | null;
+  returning: boolean;
+}
+
+export interface MediaItem {
+  id: string;
+  property_id: string;
+  folder: string;
+  name: string;
+  kind: "image" | "video";
+  content_type: string;
+  size: number;
+  created_at: string;
+  url: string; // the page guests open
+  file: string; // the file itself (thumbnails)
 }
 
 export interface Property {
@@ -74,6 +112,7 @@ export interface Property {
   extra_info: string;
   knowledge: string;
   booked_only: string;
+  calendar_unit_id: string | null;
 }
 
 export interface Me {

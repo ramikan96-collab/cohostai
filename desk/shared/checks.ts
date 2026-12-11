@@ -2,11 +2,17 @@
 // some of these, so the desk checks the reply, asks the model to fix what failed once, and
 // shows the host anything still wrong. Pure functions: tested in test/checks.test.ts.
 
+import { MEDIA_PATH } from "./media";
+
 export interface CheckContext {
   platform: "airbnb" | "booking";
   booked: boolean;
   // The facts and the host's words: a price or a link in the reply must come from here.
   facts: string;
+  // The desk's own host name (cohostai-desk.example.workers.dev): its /m/<id> photo and video
+  // links are fine for booked guests.
+  deskHost?: string;
+  mediaIds?: string[]; // ready photo and video ids of this unit: a desk /m/ link must be one of them
 }
 
 const PLATFORM_DOMAIN = { airbnb: /(^|\.)airbnb\.(com|co\.[a-z]{2}|[a-z]{2,3})$/, booking: /(^|\.)booking\.com$/ };
@@ -76,6 +82,18 @@ export function checkReply(reply: string, ctx: CheckContext): string[] {
   for (const m of text.matchAll(DOMAIN)) {
     const domain = m[1].toLowerCase();
     const link = m[0].toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[.,;:!?]+$/, "");
+    if (ctx.deskHost && domain === ctx.deskHost.toLowerCase() && MEDIA_PATH.test(link)) {
+      if (!ctx.booked) {
+        problems.push("It has a photo or video link before the guest has booked. Airbnb hides links until the booking is confirmed.");
+        break;
+      }
+      const id = link.match(/\/m\/([0-9a-f]{32})/)?.[1];
+      if (ctx.mediaIds && (!id || !ctx.mediaIds.includes(id))) {
+        problems.push("It links to a photo or video that is not in this unit's library. Attach one from the paperclip instead.");
+        break;
+      }
+      continue;
+    }
     if (link.includes("/") && !facts.includes(link)) {
       problems.push(`It has a link that is not in the facts (${link}). Copy listing links exactly as given.`);
       break;
@@ -93,4 +111,19 @@ export function checkReply(reply: string, ctx: CheckContext): string[] {
   if (!ctx.booked && PHONE.test(text.replace(PRICE, ""))) problems.push("It gives a phone number before the guest has booked.");
 
   return problems;
+}
+
+// The house rules a draft was checked against, for the stay panel: each with pass or fail.
+export function checkSummary(problems: string[], ctx: Pick<CheckContext, "platform" | "booked">): { label: string; ok: boolean }[] {
+  const failed = (re: RegExp) => problems.some((p) => re.test(p));
+  const platform = ctx.platform === "airbnb" ? "Airbnb" : "Booking.com";
+  const rows = [
+    { label: "Greets the guest by name", ok: !failed(/greeting|starts with "I"|filler/i) },
+    { label: "Short: 2 paragraphs at most", ok: !failed(/paragraph/i) },
+    { label: "No price quoted", ok: !failed(/price/i) },
+    { label: ctx.booked ? "Links checked" : `Links only to ${platform}`, ok: !failed(/link/i) },
+    { label: "2 emoji at most", ok: !failed(/emoji/i) },
+  ];
+  if (!ctx.booked) rows.push({ label: "No phone or email before booking", ok: !failed(/phone number|email address/i) });
+  return rows;
 }

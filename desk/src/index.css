@@ -1,31 +1,68 @@
 @import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/noto-sans-hebrew";
 
-/* Design tokens. Every colour, radius and shadow in the UI comes from here. */
+/* Design tokens. Every colour, radius and shadow in the UI comes from here.
+   Desk v2 (2026-12-11): the "Pro inbox" look Rami picked. Inter for Latin, Noto Sans Hebrew
+   for Hebrew, one indigo for actions, a colour per unit, a soft colour per kind of tag. */
 @theme {
-  --font-sans: "Rubik", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Inter Variable", "Noto Sans Hebrew Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
 
-  --color-linen: #eef0f5;      /* page background */
-  --color-paper: #ffffff;      /* surfaces, guest bubbles */
-  --color-ink: #1b1a33;        /* text */
-  --color-muted: #6b6e86;      /* secondary text */
-  --color-line: #d9dce8;       /* dividers, borders */
-  --color-indigo: #5b4fe8;     /* brand, primary actions */
+  --color-paper: #ffffff;       /* surfaces */
+  --color-linen: #f6f7fa;       /* sidebar, quiet fills, page background on phone lists */
+  --color-canvas: #fbfbfd;      /* behind the messages */
+  --color-ink: #121426;         /* text */
+  --color-ink-soft: #3c3f58;    /* nav text, previews */
+  --color-muted: #6b6f88;       /* secondary text */
+  --color-faint: #9a9db2;       /* placeholders */
+  --color-line: #eceef3;        /* dividers, borders */
+  --color-line-strong: #d9dce8; /* inputs */
+  --color-indigo: #5b4fe8;      /* brand, primary actions */
   --color-indigo-deep: #4337c9;
-  --color-indigo-wash: #e7e4ff; /* host bubbles, selected chips */
-  --color-airbnb: #d9475a;
-  --color-booking: #1f4fbf;
-  --color-ok: #1e8e5a;
-  --color-ok-wash: #ddf3e8;
+  --color-indigo-wash: #efedff; /* selected row, host bubbles */
+  --color-indigo-line: #d8d3ff; /* the AI composer's frame */
+  --color-airbnb: #ff385c;
+  --color-booking: #003b95;
+
+  --color-ok: #1f7a52;
+  --color-ok-wash: #e6f6ee;
+  --color-ok-line: #cdebdc;
   --color-stop: #c2413b;
   --color-stop-wash: #fbe3e1;
-  --color-wait: #a8670f;
-  --color-wait-wash: #fbefd8;
+  --color-wait: #a3600c;
+  --color-wait-wash: #fff1dd;
 
-  --radius-bubble: 1.15rem;
-  --radius-control: 0.75rem;
-  --radius-sheet: 1.5rem;
+  /* One colour per unit, in the order the units were added. */
+  --color-unit-1: #2f9e6e;
+  --color-unit-2: #d48a1c;
+  --color-unit-3: #3f74c9;
+  --color-unit-4: #8a5cc7;
+  --color-unit-5: #c2577a;
+  --color-unit-6: #8a90a8;
 
-  --shadow-lift: 0 1px 2px rgb(27 26 51 / 0.06), 0 6px 18px rgb(27 26 51 / 0.08);
+  /* Tags, by what they are about. */
+  --color-tag-pet: #1f7a52;
+  --color-tag-pet-wash: #e6f6ee;
+  --color-tag-price: #a3600c;
+  --color-tag-price-wash: #fff1dd;
+  --color-tag-guests: #4553a6;
+  --color-tag-guests-wash: #eef0fb;
+  --color-tag-trip: #b23a55;
+  --color-tag-trip-wash: #fde8ec;
+  --color-tag-park: #2f63ad;
+  --color-tag-park-wash: #eaf2fd;
+  --color-tag-other: #4f536b;
+  --color-tag-other-wash: #f0f1f5;
+
+  --radius-tag: 0.375rem;
+  --radius-control: 0.625rem;
+  --radius-card: 0.875rem;
+  --radius-bubble: 0.875rem;
+  --radius-sheet: 1.25rem;
+
+  --shadow-lift: 0 1px 2px rgb(18 20 38 / 0.06), 0 6px 18px rgb(18 20 38 / 0.07);
+  --shadow-nav: 0 1px 2px rgb(18 20 38 / 0.08);
+  --shadow-composer: 0 10px 24px -14px rgb(91 79 232 / 0.45);
 }
 
 html,
@@ -35,9 +72,10 @@ body,
 }
 
 body {
-  background: var(--color-linen);
+  background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -47,36 +85,22 @@ body {
   outline-offset: 2px;
 }
 
-/* The reply slip: two halves joined by a perforation with notches at each edge. */
-.slip-perforation {
-  position: relative;
-  border-top: 2px dashed var(--color-line);
-  margin: 0 0.9rem;
-}
-.slip-perforation::before,
-.slip-perforation::after {
-  content: "";
-  position: absolute;
-  top: -0.7rem;
-  width: 1.3rem;
-  height: 1.3rem;
-  border-radius: 999px;
-  background: var(--color-linen);
-}
-.slip-perforation::before {
-  left: -1.6rem;
-}
-.slip-perforation::after {
-  right: -1.6rem;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .slip-in {
-    animation: slip-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: slip-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   @keyframes slip-in {
     from {
       transform: translateY(14px);
+      opacity: 0;
+    }
+  }
+  .panel-in {
+    animation: panel-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes panel-in {
+    from {
+      transform: translateX(24px);
       opacity: 0;
     }
   }

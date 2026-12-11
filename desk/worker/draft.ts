@@ -2,7 +2,8 @@
 // guest-reply skill: the house rules and unit facts come from the database (imported from the
 // skill by scripts/import-skill.mjs), the skill's self-check runs in shared/checks.ts.
 import { TONES, LANGUAGES, type Tone } from "../shared/tones";
-import { checkReply, placeholders, tidy } from "../shared/checks";
+import { checkReply, checkSummary, placeholders, tidy } from "../shared/checks";
+import { cleanAiTags } from "../shared/tags";
 
 type Row = Record<string, string | null | undefined>;
 
@@ -21,6 +22,8 @@ export interface DraftInput {
   group: Row | null; // the house the unit belongs to (rules + shared facts)
   siblings: Row[]; // the other units in the same house, for upsells
   history: { role: "guest" | "host" | "system"; body: string; sent_at: string }[];
+  deskHost?: string; // the desk's own host: its /m/ photo links are fine for booked guests
+  mediaIds?: string[]; // this unit's ready photos and videos: the only /m/ links allowed
 }
 
 export interface DraftOutput {
@@ -28,6 +31,10 @@ export interface DraftOutput {
   reply: string;
   reply_host_language: string;
   notes: string[]; // what the host should check before sending
+  tags: string[]; // what the guest wants, in a word or two (shown on the chat in the inbox)
+  better_unit: string; // a sibling unit the reply suggests instead, or ""
+  better_reason: string; // why, in the host's language, or ""
+  checks: { label: string; ok: boolean }[]; // the house rules the reply was checked against
   input_tokens: number;
   output_tokens: number;
   model: string;
@@ -45,8 +52,11 @@ const SCHEMA = {
     guest_language: { type: "string", description: "English name of the language the guest writes in" },
     reply: { type: "string", description: "The reply, in the guest's language, ready to send" },
     reply_host_language: { type: "string", description: "The same reply in the host's language" },
+    tags: { type: "array", items: { type: "string" }, description: "1 to 3 short English tags for what the guest asks about or brings, like Dog, Price, Early check-in, 3 guests, Airport at 23:00. Not the booking status (never Inquiry, Upsell, Question)" },
+    better_unit: { type: "string", description: "If the reply suggests another unit of the same house as a better fit, that unit's exact name; otherwise empty" },
+    better_reason: { type: "string", description: "If better_unit is set, one short sentence in the host's language saying why; otherwise empty" },
   },
-  required: ["guest_language", "reply", "reply_host_language"],
+  required: ["guest_language", "reply", "reply_host_language", "tags", "better_unit", "better_reason"],
   additionalProperties: false,
 } as const;
 
@@ -62,7 +72,8 @@ const SYSTEM = [
   'Form: open with a short greeting and the guest\'s first name, like "Hi Emma," (in another language, its natural equivalent). Then 3 to 6 sentences in at most 2 short paragraphs. At most 2 emoji. No em dashes. Do not start a sentence of the body with "I" right after the greeting, and never open with Great!, Certainly!, Of course!, Wonderful! or Sure!.',
   "Write the reply in the language of the guest's latest message. Then write the same reply in the host's language so the host knows what it says.",
   "The house rules in the prompt describe this host's style, upsells and what to mention. Follow them; where they conflict with the rules above about facts, prices, links or booked-only facts, the rules above win.",
-  'Answer with JSON only, in this shape: {"guest_language": "...", "reply": "...", "reply_host_language": "..."}',
+  "Also give 1 to 3 short English tags for what the guest wants (for the host's inbox), and if the reply suggests another unit of the house instead, its exact name and one short reason in the host's language.",
+  'Answer with JSON only, in this shape: {"guest_language": "...", "reply": "...", "reply_host_language": "...", "tags": ["..."], "better_unit": "", "better_reason": ""}',
 ].join("\n");
 
 const v = (s: string | null | undefined) => (s ?? "").trim();
@@ -169,6 +180,9 @@ interface Answer {
   guest_language: string;
   reply: string;
   reply_host_language: string;
+  tags: string[];
+  better_unit: string;
+  better_reason: string;
 }
 interface Call {
   answer: Answer | null;
@@ -189,7 +203,14 @@ function parseAnswer(text: string): Answer | null {
   try {
     const a = JSON.parse(json) as Partial<Answer>;
     if (typeof a.reply !== "string" || !a.reply.trim()) return null;
-    return { guest_language: String(a.guest_language ?? ""), reply: tidy(a.reply), reply_host_language: tidy(String(a.reply_host_language ?? "")) };
+    return {
+      guest_language: String(a.guest_language ?? ""),
+      reply: tidy(a.reply),
+      reply_host_language: tidy(String(a.reply_host_language ?? "")),
+      tags: cleanAiTags(a.tags),
+      better_unit: typeof a.better_unit === "string" ? a.better_unit.trim().slice(0, 80) : "",
+      better_reason: typeof a.better_reason === "string" ? tidy(a.better_reason).slice(0, 240) : "",
+    };
   } catch {
     return null;
   }
@@ -228,6 +249,8 @@ export async function writeDraft(ai: Ai | undefined, model: string, input: Draft
     platform: input.platform,
     booked: input.status === "booked",
     facts: `${prompt.slice(0, prompt.indexOf("<conversation>"))}\n${input.instructions}`,
+    deskHost: input.deskHost,
+    mediaIds: input.mediaIds,
   };
 
   let first = await callModel(ai, model, messages, thinking);
@@ -263,8 +286,13 @@ export async function writeDraft(ai: Ai | undefined, model: string, input: Draft
   }
 
   const fill = placeholders(best.reply);
+  // A better-fit unit only counts when it is really one of this house's other units.
+  const sibling = input.siblings.find((s) => v(s.name).toLowerCase() === best.better_unit.toLowerCase());
   return {
     ...best,
+    better_unit: sibling ? v(sibling.name) : "",
+    better_reason: sibling ? best.better_reason : "",
+    checks: checkSummary(problems, ctx),
     notes: [...problems, ...(fill.length ? [`Fill in before sending: ${fill.join(", ")}`] : [])],
     input_tokens: tokens.input,
     output_tokens: tokens.output,

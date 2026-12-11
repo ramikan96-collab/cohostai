@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/m/*"]
   },
   "d1_databases": [
     {
@@ -14,8 +14,21 @@
       "database_name": "cohostai-desk",
       "database_id": "c953bf8f-fce9-46a7-a368-7715d22ecc13",
       "migrations_dir": "migrations"
+    },
+    // READ-ONLY: the KASA calendar (Rami's Airbnb + Booking.com calendar app). The desk reads its
+    // stays through worker/kasa.ts readOnly(), which refuses anything but SELECT. The migrations
+    // dir points nowhere on purpose, so no desk migration can ever be applied to it. Remote even
+    // in local dev: the real calendar, read only.
+    {
+      "binding": "KASA_DB",
+      "database_name": "kasa-calendar",
+      "database_id": "d5d7a033-1c7c-4317-93f4-dd83538a2be3",
+      "migrations_dir": "no-migrations-kasa-is-read-only",
+      "remote": true
     }
   ],
+  // Photos and videos per unit, shared with booked guests as /m/<id> links (R2 free tier).
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "cohostai-desk-media" }],
   // TEST PHASE: there is deliberately no send_email binding and no SMTP code.
   // test/safety.test.ts fails the build if either appears.
   // Drafting runs on Workers AI's free daily allowance. Model chosen 2026-12-10 with

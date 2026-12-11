@@ -24,7 +24,7 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <main className="mx-auto flex min-h-full max-w-[400px] flex-col justify-center px-6 py-12">
       <img src="/icon-192.png" alt="" className="h-14 w-14 rounded-control" />
-      <h1 className="mt-6 text-[28px] font-semibold leading-tight">Guest desk</h1>
+      <h1 className="mt-6 text-[28px] font-bold tracking-[-0.02em] leading-tight">CohostAI guest desk</h1>
       <p className="mt-2 text-[15px] text-muted">Every guest chat in one place, with a reply ready in their language.</p>
       <form onSubmit={submit} className="mt-8 space-y-3">
         <label className="block">

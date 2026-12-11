@@ -1,5 +1,6 @@
 import PostalMime from "postal-mime";
 import { parseEmail, threadKey, type ParsedEmail } from "../shared/parse";
+import { keywordTags, mergeTags, parseTags } from "../shared/tags";
 
 export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
 
@@ -28,6 +29,7 @@ interface ConversationRow {
   guest_name: string;
   booking_number: string | null;
   reply_to: string | null;
+  tags: string | null;
 }
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
@@ -59,7 +61,7 @@ export function matchProperty(properties: PropertyRow[], platform: string, listi
 }
 
 async function findConversation(db: D1Database, accountId: string, p: ParsedEmail, key: string): Promise<ConversationRow | null> {
-  const cols = "id, status, property_id, listing_title, check_in, check_out, guest_name, booking_number, reply_to";
+  const cols = "id, status, property_id, listing_title, check_in, check_out, guest_name, booking_number, reply_to, tags";
   const exact = await db
     .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND thread_key = ?`)
     .bind(accountId, key)
@@ -160,6 +162,8 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     return { status: "duplicate", reason: "no new guest text", added: 0, conversationId: conv.id, parsed };
   }
   const preview = (fresh.at(-1) ?? parsed.systemMessage ?? "").slice(0, 160);
+  // Free keyword tags over everything the guest wrote; tags the AI added earlier are kept.
+  const tags = JSON.stringify(mergeTags(keywordTags([...known]), parseTags(conv?.tags)));
   const statements: D1PreparedStatement[] = [];
   let conversationId: string;
 
@@ -169,13 +173,13 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     statements.push(
       db
         .prepare(
-          `INSERT INTO conversations (id, account_id, property_id, platform, thread_key, guest_name, listing_title, check_in, check_out, booking_number, reply_to, status, needs_reply, unread, is_test, last_message_at, last_preview)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+          `INSERT INTO conversations (id, account_id, property_id, platform, thread_key, guest_name, listing_title, check_in, check_out, booking_number, reply_to, status, needs_reply, unread, is_test, last_message_at, last_preview, tags)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
         )
         .bind(
           conversationId, accountId, propertyId, parsed.platform, key, parsed.guestName || (parsed.platform === "booking" ? "Booking.com guest" : "Airbnb guest"),
           parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber, parsed.replyTo,
-          parsed.status ?? "inquiry", parsed.kind === "message" ? 1 : 0, isTest ? 1 : 0, sentIso, preview,
+          parsed.status ?? "inquiry", parsed.kind === "message" ? 1 : 0, isTest ? 1 : 0, sentIso, preview, tags,
         ),
     );
   } else {
@@ -187,7 +191,7 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     statements.push(
       db
         .prepare(
-          `UPDATE conversations SET status = ?, needs_reply = coalesce(?, needs_reply), unread = 1, property_id = ?, last_message_at = max(last_message_at, ?), last_preview = ?,
+          `UPDATE conversations SET status = ?, needs_reply = coalesce(?, needs_reply), unread = 1, property_id = ?, last_message_at = max(last_message_at, ?), last_preview = ?, tags = ?,
              listing_title = CASE WHEN listing_title = '' THEN ? ELSE listing_title END,
              check_in = coalesce(check_in, ?), check_out = coalesce(check_out, ?),
              booking_number = coalesce(booking_number, ?), reply_to = coalesce(?, reply_to),
@@ -196,7 +200,7 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
            WHERE id = ? AND account_id = ?`,
         )
         .bind(
-          status, needsReply, propertyId, sentIso, preview, parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber,
+          status, needsReply, propertyId, sentIso, preview, tags, parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber,
           parsed.replyTo, parsed.guestName, parsed.guestName, conversationId, accountId,
         ),
     );
