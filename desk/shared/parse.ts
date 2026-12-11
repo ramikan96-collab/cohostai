@@ -325,3 +325,25 @@ export function threadKey(p: ParsedEmail): string {
   const parts = [p.guestName.toLowerCase(), p.listingTitle.toLowerCase(), p.checkIn ?? ""];
   return `${p.platform}:${parts.join("|")}`;
 }
+
+// Where a chat opens on its platform, read from the links inside the notification email (text and
+// HTML). Only the ids are kept: Booking.com links also carry one-time login tokens (_e, _s, email),
+// which must never be stored. Null when the email has no such link.
+export function chatLink(platform: Platform, content: string): string | null {
+  const s = content.replace(/&amp;/g, "&").replace(/=\r?\n/g, "").replace(/=3D/gi, "=");
+  if (platform === "airbnb") {
+    const m = /https?:\/\/(?:www\.)?airbnb\.[a-z.]{2,8}\/hosting\/thread\/(\d{4,20})/i.exec(s);
+    return m ? `https://www.airbnb.com/hosting/thread/${m[1]}` : null;
+  }
+  for (const link of s.match(/https?:\/\/admin\.booking\.com\/[^\s"'<>)\]]+/gi) ?? []) {
+    const res = /[?&]res_id=(\d{4,20})\b/.exec(link)?.[1];
+    const hotel = /[?&]hotel_id=(\d{3,20})\b/.exec(link)?.[1];
+    if (res && hotel) return `https://admin.booking.com/hotel/hoteladmin/extranet_ng/manage/messaging/inbox.html?res_id=${res}&hotel_id=${hotel}`;
+  }
+  return null;
+}
+
+// Where to go when a chat has no link of its own: the platform's host inbox.
+export function inboxLink(platform: Platform): string {
+  return platform === "airbnb" ? "https://www.airbnb.com/hosting/inbox" : "https://admin.booking.com/";
+}

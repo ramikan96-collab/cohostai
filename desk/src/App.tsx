@@ -101,7 +101,7 @@ function Sidebar({ section }: { section: Section }) {
           })}
         </div>
       ))}
-      <p className="mx-2.5 mt-auto pt-6 text-[11.5px] leading-snug text-wait">Test mode: nothing is sent to guests.</p>
+      <p className="mx-2.5 mt-auto pt-6 text-[11.5px] leading-snug text-muted">The desk never sends. You send replies in Airbnb or Booking.com.</p>
     </aside>
   );
 }

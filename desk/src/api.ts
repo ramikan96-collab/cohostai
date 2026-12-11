@@ -4,12 +4,13 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; keepalive?: boolean } = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers: init.body === undefined ? undefined : { "Content-Type": "application/json" },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     credentials: "same-origin",
+    keepalive: init.keepalive, // survives the page going to the background (opening Airbnb on iPhone)
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -124,4 +125,13 @@ export interface Me {
   draft_limit: number;
   tones: Record<string, string>;
   languages: Record<string, string>;
+}
+
+export interface MailboxStatus {
+  connected: boolean;
+  key_created_at: string | null;
+  last_seen_at: string | null; // the Gmail script's last hand-over
+  emails: number;
+  last_email_at: string | null;
+  real_chats: number;
 }

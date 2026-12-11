@@ -289,7 +289,7 @@ function MediaLibrary({ unit }: { unit: Property }) {
           <Icon name="upload" className="h-4 w-4" />
           Add photos or videos{folder ? ` to ${folder}` : ""}
         </Button>
-        <input ref={input} type="file" accept="image/*,video/*,.heic,.heif,.mov" multiple className="hidden" onChange={(e) => upload(e.target.files)} aria-label="Choose photos or videos" />
+        <input ref={input} type="file" accept="image/*,video/*" multiple className="hidden" onChange={(e) => upload(e.target.files)} aria-label="Choose photos or videos" />
         <span className="text-[12px] text-muted">Up to 500 MB each</span>
       </div>
 

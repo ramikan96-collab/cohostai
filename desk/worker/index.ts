@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { type AppEnv, login, logout, requireSession, sameOrigin } from "./auth";
+import { type AppEnv, createLoginCode, login, logout, logoutEverywhere, requireSession, sameOrigin } from "./auth";
+import { inbound, mailboxApi } from "./mailbox";
 import { ingestRawEmail, matchProperty, newId } from "./ingest";
 import { writeDraft, DraftError } from "./draft";
 import { SCENARIOS } from "../shared/fixtures";
@@ -15,7 +16,11 @@ app.use("*", sameOrigin);
 app.get("/health", (c) => c.json({ ok: true, sending_enabled: SENDING_ENABLED }));
 app.post("/login", login);
 app.post("/logout", logout);
+app.post("/inbound", inbound); // the Gmail script, with its mailbox key instead of a login
 app.use("*", requireSession);
+app.post("/login-code", createLoginCode);
+app.post("/logout-everywhere", logoutEverywhere);
+app.route("/", mailboxApi);
 
 const text = (v: unknown, max = 4000) => (typeof v === "string" ? v.slice(0, max) : "");
 

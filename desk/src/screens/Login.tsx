@@ -28,7 +28,7 @@ export function Login({ onDone }: { onDone: () => void }) {
       <p className="mt-2 text-[15px] text-muted">Every guest chat in one place, with a reply ready in their language.</p>
       <form onSubmit={submit} className="mt-8 space-y-3">
         <label className="block">
-          <span className="text-sm font-medium">Passcode</span>
+          <span className="text-sm font-medium">Passcode or phone code</span>
           <input
             type="password"
             autoComplete="current-password"
@@ -38,6 +38,7 @@ export function Login({ onDone }: { onDone: () => void }) {
             autoFocus
           />
         </label>
+        <p className="text-[12.5px] text-muted">New phone? On a computer where the desk is open, go to Settings and tap Show a phone code.</p>
         <ErrorNote text={error} />
         <Button type="submit" disabled={busy || !passcode} className="w-full">
           {busy ? "Opening" : "Open the desk"}

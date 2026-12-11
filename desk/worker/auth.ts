@@ -12,9 +12,9 @@ const MIN_PASSCODE = 8;
 // Single-host phase: the passcode unlocks Rami's account. Sign-up for other hosts comes later.
 export const DEFAULT_ACCOUNT_ID = "acc_rami";
 
-export type AppEnv = { Bindings: Env; Variables: { accountId: string } };
+export type AppEnv = { Bindings: Env; Variables: { accountId: string; sessionExpiresAt: string } };
 
-async function sha256Hex(value: string): Promise<string> {
+export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -27,7 +27,7 @@ async function safeEqual(a: string, b: string): Promise<boolean> {
   return diff === 0 && ha.length === hb.length;
 }
 
-function randomToken(): string {
+export function randomToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
@@ -66,28 +66,63 @@ export async function login(c: Context<AppEnv>) {
   if (!attempt.meta.changes) return c.json({ error: "Too many tries. Wait 15 minutes." }, 429);
 
   const body = await c.req.json<{ passcode?: string }>().catch(() => ({} as { passcode?: string }));
-  if (!body.passcode || !(await safeEqual(body.passcode, expected))) {
-    return c.json({ error: "Wrong passcode." }, 401);
+  const given = typeof body.passcode === "string" ? body.passcode : "";
+  let accountId: string | null = null;
+  let capAt: Date | null = null; // a phone code's session ends with the session that made the code
+  // An 8-digit phone code from Settings on a logged-in desk: works once, for 10 minutes. Deleting
+  // it in the same statement that reads it means two tries with one code cannot both get in.
+  const digits = given.replace(/[\s-]/g, "");
+  if (/^\d{8}$/.test(digits)) {
+    const hit = await db
+      .prepare("DELETE FROM login_codes WHERE code_hash = ? AND expires_at > ? RETURNING account_id, session_expires_at")
+      .bind(await sha256Hex(`code:${digits}`), new Date().toISOString())
+      .first<{ account_id: string; session_expires_at: string }>();
+    accountId = hit?.account_id ?? null;
+    if (hit) capAt = new Date(hit.session_expires_at);
   }
+  if (!accountId && given && (await safeEqual(given, expected))) accountId = DEFAULT_ACCOUNT_ID;
+  if (!accountId) return c.json({ error: "Wrong passcode or code." }, 401);
 
   const token = randomToken();
-  const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
+  const full = new Date(Date.now() + SESSION_DAYS * 86_400_000);
+  const expires = capAt && capAt < full ? capAt : full;
   await db.batch([
     db.prepare("DELETE FROM login_failures WHERE rowid = ?").bind(attempt.meta.last_row_id),
     db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(new Date().toISOString()),
     db.prepare("DELETE FROM login_failures WHERE created_at < ?").bind(since),
     db
       .prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)")
-      .bind(await sha256Hex(token), DEFAULT_ACCOUNT_ID, expires.toISOString()),
+      .bind(await sha256Hex(token), accountId, expires.toISOString()),
   ]);
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === "https:",
     sameSite: "Lax",
     path: "/",
-    maxAge: SESSION_DAYS * 86_400,
+    maxAge: Math.max(60, Math.floor((expires.getTime() - Date.now()) / 1000)),
   });
   return c.json({ ok: true });
+}
+
+const CODE_MINUTES = 10;
+
+// A one-time 8-digit code that logs another device (the host's phone) into this account.
+// Only one code is live per account; asking again replaces it.
+export async function createLoginCode(c: Context<AppEnv>) {
+  const db = c.env.DB;
+  const accountId = c.get("accountId");
+  const buf = new Uint32Array(1);
+  do crypto.getRandomValues(buf);
+  while (buf[0] >= 4_200_000_000); // a multiple of 10^8, so every code is equally likely
+  const code = String(buf[0] % 100_000_000).padStart(8, "0");
+  const expires = new Date(Date.now() + CODE_MINUTES * 60_000).toISOString();
+  await db.batch([
+    db.prepare("DELETE FROM login_codes WHERE account_id = ? OR expires_at < ?").bind(accountId, new Date().toISOString()),
+    db
+      .prepare("INSERT INTO login_codes (code_hash, account_id, expires_at, session_expires_at) VALUES (?, ?, ?, ?)")
+      .bind(await sha256Hex(`code:${code}`), accountId, expires, c.get("sessionExpiresAt")),
+  ]);
+  return c.json({ code, expires_at: expires });
 }
 
 export async function logout(c: Context<AppEnv>) {
@@ -97,15 +132,26 @@ export async function logout(c: Context<AppEnv>) {
   return c.json({ ok: true });
 }
 
+// Logs out every phone and computer of this account, this one included.
+export async function logoutEverywhere(c: Context<AppEnv>) {
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM sessions WHERE account_id = ?").bind(c.get("accountId")),
+    c.env.DB.prepare("DELETE FROM login_codes WHERE account_id = ?").bind(c.get("accountId")),
+  ]);
+  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+  return c.json({ ok: true });
+}
+
 export async function requireSession(c: Context<AppEnv>, next: Next) {
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return c.json({ error: "Not logged in." }, 401);
   const row = await c.env.DB
-    .prepare("SELECT account_id FROM sessions WHERE token_hash = ? AND expires_at > ?")
+    .prepare("SELECT account_id, expires_at FROM sessions WHERE token_hash = ? AND expires_at > ?")
     .bind(await sha256Hex(token), new Date().toISOString())
-    .first<{ account_id: string }>();
+    .first<{ account_id: string; expires_at: string }>();
   if (!row) return c.json({ error: "Not logged in." }, 401);
   c.set("accountId", row.account_id);
+  c.set("sessionExpiresAt", row.expires_at);
   await next();
 }
 

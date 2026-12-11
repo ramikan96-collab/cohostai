@@ -122,12 +122,23 @@ export function DemoMark() {
 export function TestModeStrip({ className = "" }: { className?: string }) {
   return (
     <div className={`bg-wait-wash px-4 py-1.5 text-center text-xs font-medium text-wait ${className}`} role="status">
-      Test mode: nothing is sent to guests.
+      Test guest: made up, nothing is sent.
     </div>
   );
 }
 
 // ─── Controls ───────────────────────────────────────────────────────────────
+
+// Button looks, also for links that act as buttons.
+export function buttonClass(kind: "primary" | "quiet" | "soft" | "danger" = "primary", className = ""): string {
+  const styles = {
+    primary: "bg-indigo text-paper hover:bg-indigo-deep active:bg-indigo-deep disabled:opacity-40",
+    quiet: "bg-paper text-ink border border-line-strong hover:bg-linen active:bg-linen disabled:opacity-40",
+    soft: "bg-linen text-ink hover:bg-line active:bg-line disabled:opacity-40",
+    danger: "bg-paper text-stop border border-line-strong hover:bg-stop-wash active:bg-stop-wash disabled:opacity-40",
+  }[kind];
+  return `${styles} inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control px-3.5 text-[14px] font-semibold transition-colors ${className}`;
+}
 
 export function Button({
   children,
@@ -146,14 +157,8 @@ export function Button({
   className?: string;
   label?: string;
 }) {
-  const styles = {
-    primary: "bg-indigo text-paper hover:bg-indigo-deep active:bg-indigo-deep disabled:opacity-40",
-    quiet: "bg-paper text-ink border border-line-strong hover:bg-linen active:bg-linen disabled:opacity-40",
-    soft: "bg-linen text-ink hover:bg-line active:bg-line disabled:opacity-40",
-    danger: "bg-paper text-stop border border-line-strong hover:bg-stop-wash active:bg-stop-wash disabled:opacity-40",
-  }[kind];
   return (
-    <button type={type} onClick={onClick} disabled={disabled} aria-label={label} className={`${styles} inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control px-3.5 text-[14px] font-semibold transition-colors ${className}`}>
+    <button type={type} onClick={onClick} disabled={disabled} aria-label={label} className={buttonClass(kind, className)}>
       {children}
     </button>
   );

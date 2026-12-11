@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import PostalMime from "postal-mime";
 import { SCENARIOS } from "../shared/fixtures";
-import { addressOf, parseEmail, threadKey, parseMonthDay, parseFullDate, type EmailInput } from "../shared/parse";
+import { addressOf, chatLink, parseEmail, threadKey, parseMonthDay, parseFullDate, type EmailInput } from "../shared/parse";
 
 const NOW = new Date("2026-12-10T10:00:00Z");
 
@@ -104,5 +104,27 @@ describe("Booking.com", () => {
     expect(addressOf('"Fake <123-abc@guest.booking.com>" <attacker@evil.net>')).toBe("attacker@evil.net");
     const p = parseEmail({ subject: "We received this message from X", from: '"X <123456-abc@guest.booking.com>" <attacker@evil.net>', replyTo: "", text: "X said:\nhi", messageId: "x" }, NOW);
     expect(p.kind).toBe("skip");
+  });
+});
+
+describe("chatLink", () => {
+  it("keeps only the Airbnb thread id", () => {
+    const text = "Reply: https://www.airbnb.com/hosting/thread/1987654321?thread_type=home_booking&c=abc more";
+    expect(chatLink("airbnb", text)).toBe("https://www.airbnb.com/hosting/thread/1987654321");
+  });
+  it("reads quoted-printable HTML and other Airbnb domains", () => {
+    const html = '<a href=3D"https://www.airbnb.co.il/hosting/thread/55512345?x=3D1">Reply</a>';
+    expect(chatLink("airbnb", html)).toBe("https://www.airbnb.com/hosting/thread/55512345");
+  });
+  it("builds the Booking.com chat link from ids and drops login tokens", () => {
+    const html =
+      'href="https://admin.booking.com/hotel/hoteladmin/extranet_ng/manage/booking.html?email=a%40b.c&amp;hotel_id=1234567&amp;res_id=5099887766&amp;_e=SECRET&amp;_s=SECRET2"';
+    const link = chatLink("booking", html)!;
+    expect(link).toBe("https://admin.booking.com/hotel/hoteladmin/extranet_ng/manage/messaging/inbox.html?res_id=5099887766&hotel_id=1234567");
+    expect(link).not.toMatch(/SECRET|email|_e=|_s=/);
+  });
+  it("is null when the email has no chat link", () => {
+    expect(chatLink("airbnb", "https://www.airbnb.com/help/article/209")).toBeNull();
+    expect(chatLink("booking", "https://admin.booking.com/hotel/hoteladmin/privacy.html")).toBeNull();
   });
 });

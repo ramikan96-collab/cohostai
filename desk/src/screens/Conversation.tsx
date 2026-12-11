@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type CalendarStay, type Draft, type MediaItem, type Me, type Message, type Platform, type Status } from "../api";
 import {
   Avatar, Button, DemoMark, ErrorNote, Icon, NeedsReply, Sheet, Spinner, STATUS_LABEL, StatusChip, Tags, TestModeStrip,
-  formatDay, formatStay, formatWhen, inputCls, nightsBetween,
+  buttonClass, formatDay, formatStay, formatWhen, inputCls, nightsBetween,
 } from "../components/ui";
 import { unitBg, useStore } from "../lib/store";
 
@@ -22,6 +22,7 @@ interface Detail {
     is_test: number;
     tags: string[];
     calendar_unit_id: string | null;
+    open_url: string | null;
   };
   messages: Message[];
   draft: (Draft & { created_at: string }) | null;
@@ -121,13 +122,13 @@ export function Conversation({ id, me }: { id: string; me: Me }) {
           </div>
           {!c.property_id && <PropertyPicker conversationId={c.id} onPicked={changed} />}
         </header>
-        <TestModeStrip className="shrink-0 lg:hidden" />
+        {c.is_test ? <TestModeStrip className="shrink-0 lg:hidden" /> : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-canvas" aria-live="polite">
           <div className="mx-auto flex max-w-[760px] flex-col gap-2 px-3 py-4 lg:px-6">
             {data.messages.length === 0 && <p className="py-8 text-center text-sm text-muted">No messages yet.</p>}
             {data.messages.map((m) => (
-              <Bubble key={m.id} m={m} guest={c.guest_name} />
+              <Bubble key={m.id} m={m} guest={c.guest_name} test={Boolean(c.is_test)} platform={c.platform} />
             ))}
             <div ref={bottom} />
           </div>
@@ -159,7 +160,7 @@ function StoreAvatar({ name, propertyId, platform }: { name: string; propertyId:
   return <Avatar name={name} colorClass={unitBg(units, propertyId)} platform={platform} size="sm" />;
 }
 
-function Bubble({ m, guest }: { m: Message; guest: string }) {
+function Bubble({ m, guest, test, platform }: { m: Message; guest: string; test: boolean; platform: Platform }) {
   const [showMine, setShowMine] = useState(false);
   if (m.role === "system")
     return (
@@ -172,7 +173,9 @@ function Bubble({ m, guest }: { m: Message; guest: string }) {
     <div className={`flex flex-col ${mine ? "items-end" : "items-start"}`}>
       <span className="mb-1 px-1 text-[11.5px] text-muted">
         {mine ? "You" : guest}, {formatWhen(m.sent_at)}
-        {mine && m.source === "desk" && !m.delivered ? <span className="text-wait">, test, not sent</span> : null}
+        {mine && m.source === "desk" && !m.delivered ? (
+          test ? <span className="text-wait">, test, not sent</span> : <span>, copied to {platformName(platform)}</span>
+        ) : null}
         {m.source === "manual" ? ", pasted" : ""}
       </span>
       <div className={`max-w-[85%] px-3.5 py-2.5 lg:max-w-[78%] ${mine ? "rounded-bubble rounded-ee-[4px] bg-indigo-wash" : "rounded-bubble rounded-es-[4px] border border-line bg-paper"}`}>
@@ -410,12 +413,21 @@ function Composer({
     setAttaching(false);
   }
 
+  // Real chats: the desk never sends. It copies the reply, opens the chat on the platform, and keeps
+  // the reply in the history. The clipboard and the link must run inside the tap itself (iPhone).
+  function copyForPlatform() {
+    if (busy) return; // one tap, one saved reply
+    const text = reply;
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => setError("Could not copy. Select the reply and copy it by hand."));
+    void send();
+  }
+
   async function send() {
     setBusy("send");
     setError(null);
     try {
       const edited = !draft || draft.manual || reply.trim() !== draft.reply.trim();
-      await api(`/conversations/${c.id}/send`, { body: { body: reply, body_host_language: edited ? "" : (draft?.reply_host_language ?? "") } });
+      await api(`/conversations/${c.id}/send`, { body: { body: reply, body_host_language: edited ? "" : (draft?.reply_host_language ?? "") }, keepalive: true });
       setConfirming(false);
       setDraft(null);
       setReply("");
@@ -570,10 +582,34 @@ function Composer({
         </button>
       )}
 
-      {confirming && (
+      {confirming && !c.is_test && (
+        <Sheet onClose={() => setConfirming(false)} title={`Send it in ${platformName(c.platform)}`}>
+          <p className="text-[15px] text-muted">
+            The desk copies your reply and opens this chat in {platformName(c.platform)}. Paste it there and tap send. The reply also stays here in the chat.
+          </p>
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+            <a
+              href={c.open_url ?? (c.platform === "airbnb" ? "https://www.airbnb.com/hosting/inbox" : "https://admin.booking.com/")}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                if (busy) e.preventDefault();
+                copyForPlatform();
+              }}
+              aria-disabled={busy !== null}
+              className={buttonClass("primary", `flex-1 ${busy ? "pointer-events-none opacity-40" : ""}`)}
+            >
+              Copy and open {platformName(c.platform)}
+            </a>
+            <Button kind="quiet" onClick={copyForPlatform} disabled={busy !== null} className="flex-1">Copy only</Button>
+          </div>
+          {!c.open_url && <p className="mt-3 text-[12.5px] text-muted">This chat has no direct link yet, so it opens your {platformName(c.platform)} inbox.</p>}
+        </Sheet>
+      )}
+      {confirming && Boolean(c.is_test) && (
         <Sheet onClose={() => setConfirming(false)} title="Save this reply as a test?">
           <p className="text-[15px] text-muted">
-            The desk is in test mode. Your reply is saved into the chat history only. It does not go to the guest, Airbnb or Booking.com.
+            This is a made-up test guest. Your reply is saved into the chat history only. It does not go anywhere.
           </p>
           <div className="mt-5 flex gap-2">
             <Button kind="quiet" onClick={() => setConfirming(false)} className="flex-1">Keep editing</Button>

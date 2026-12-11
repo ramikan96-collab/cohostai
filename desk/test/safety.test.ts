@@ -47,3 +47,19 @@ describe("test phase: nothing can be sent", () => {
     expect(send).not.toMatch(/delivered = 1|, 1, \?\)/);
   });
 });
+
+describe("the Gmail mailbox script only reads", () => {
+  const src = readFileSync(join(root, "src", "lib", "mailbox-script.ts"), "utf8");
+  it("asks Google for read-only Gmail access and nothing that can send", () => {
+    expect(src).toMatch(/auth\/gmail\.readonly/);
+    expect(src).not.toMatch(/mail\.google\.com|gmail\.send|gmail\.modify|gmail\.compose|script\.send_mail/);
+  });
+  it("never calls a Gmail method that sends, changes or deletes mail", () => {
+    expect(src).not.toMatch(/sendEmail|\.reply\(|replyAll|\.forward\(|createDraft|moveTo|markRead|markUnread|addLabel|removeLabel|\.star\(|MailApp/);
+  });
+  it("talks only to the desk's own address", () => {
+    const calls = src.match(/UrlFetchApp\.fetch\(([^,]+),/g) ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toMatch(/UrlFetchApp\.fetch\(DESK \+ '\/api\/inbound',/);
+  });
+});

@@ -1,5 +1,5 @@
 import PostalMime from "postal-mime";
-import { parseEmail, threadKey, type ParsedEmail } from "../shared/parse";
+import { chatLink, parseEmail, threadKey, type ParsedEmail } from "../shared/parse";
 import { keywordTags, mergeTags, parseTags } from "../shared/tags";
 
 export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -60,17 +60,20 @@ export function matchProperty(properties: PropertyRow[], platform: string, listi
   return loose.length === 1 ? loose[0].id : null;
 }
 
-async function findConversation(db: D1Database, accountId: string, p: ParsedEmail, key: string): Promise<ConversationRow | null> {
+// Real mail only ever joins real chats, and test mail only test chats: a real guest who shares a
+// name and date with a Test lab guest must never land in a chat the Test lab can delete.
+async function findConversation(db: D1Database, accountId: string, p: ParsedEmail, key: string, isTest: boolean): Promise<ConversationRow | null> {
+  const t = isTest ? 1 : 0;
   const cols = "id, status, property_id, listing_title, check_in, check_out, guest_name, booking_number, reply_to, tags";
   const exact = await db
-    .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND thread_key = ?`)
-    .bind(accountId, key)
+    .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND is_test = ? AND thread_key = ?`)
+    .bind(accountId, t, key)
     .first<ConversationRow>();
   if (exact) return exact;
   if (p.platform === "booking" && p.bookingNumber) {
     const byNumber = await db
-      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND platform = 'booking' AND booking_number = ?`)
-      .bind(accountId, p.bookingNumber)
+      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND is_test = ? AND platform = 'booking' AND booking_number = ?`)
+      .bind(accountId, t, p.bookingNumber)
       .first<ConversationRow>();
     if (byNumber) return byNumber;
   }
@@ -80,8 +83,8 @@ async function findConversation(db: D1Database, accountId: string, p: ParsedEmai
     // Two guests with the same first name arriving the same day: attach to neither, so the
     // wrong guest is never marked booked (booked guests get Wi-Fi and arrival facts).
     const { results: byDate } = await db
-      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND platform = ? AND lower(guest_name) = lower(?) AND check_in = ? ORDER BY last_message_at DESC LIMIT 2`)
-      .bind(accountId, p.platform, p.guestName, p.checkIn)
+      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND is_test = ? AND platform = ? AND lower(guest_name) = lower(?) AND check_in = ? ORDER BY last_message_at DESC LIMIT 2`)
+      .bind(accountId, t, p.platform, p.guestName, p.checkIn)
       .all<ConversationRow>();
     if (byDate.length === 1) return byDate[0];
     if (byDate.length > 1) return null;
@@ -89,16 +92,34 @@ async function findConversation(db: D1Database, accountId: string, p: ParsedEmai
   // Same guest and listing, recent, when the email has no dates.
   if (!p.checkIn && p.listingTitle) {
     const recent = await db
-      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND platform = ? AND lower(guest_name) = lower(?) AND lower(listing_title) = lower(?) AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 1`)
-      .bind(accountId, p.platform, p.guestName, p.listingTitle, new Date(Date.now() - 30 * 86_400_000).toISOString())
+      .prepare(`SELECT ${cols} FROM conversations WHERE account_id = ? AND is_test = ? AND platform = ? AND lower(guest_name) = lower(?) AND lower(listing_title) = lower(?) AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 1`)
+      .bind(accountId, t, p.platform, p.guestName, p.listingTitle, new Date(Date.now() - 30 * 86_400_000).toISOString())
       .first<ConversationRow>();
     if (recent) return recent;
   }
   return null;
 }
 
-// Stores one raw email. The only way mail enters the desk during the test phase is the Test lab,
-// which calls this with isTest = true. Nothing here sends anything anywhere.
+// What is kept of a real email, for fixing a bad parse later: the headers the parser reads and the
+// plain text, with every link cut down to its address. Booking.com links carry one-time extranet
+// login tokens (_e, _s) and the host's email in their query strings; none of that is stored.
+export function keptCopy(e: { from: string; replyTo: string; subject: string; date: string; messageId: string | null; text: string }): string {
+  const clean = (v: string) => v.replace(/[\r\n]+/g, " ");
+  const text = e.text.replace(/https?:\/\/[^\s"'<>)\]]+/gi, (url) => url.replace(/[?#].*$/, ""));
+  return [
+    `From: ${clean(e.from)}`,
+    e.replyTo ? `Reply-To: ${clean(e.replyTo)}` : "",
+    `Subject: ${clean(e.subject)}`,
+    `Date: ${new Date(e.date).toUTCString()}`,
+    e.messageId ? `Message-ID: ${clean(e.messageId)}` : "",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    text,
+  ].filter((l, i, all) => l !== "" || i === all.length - 2).join("\r\n").slice(0, 200_000);
+}
+
+// Stores one raw email: from the Test lab (isTest = true) or from the host's Gmail script through
+// /api/inbound (isTest = false). Nothing here sends anything anywhere.
 export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail: string, isTest: boolean, now = new Date()): Promise<IngestResult> {
   let email;
   try {
@@ -123,10 +144,11 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
   }
 
   const parsed = parseEmail({ subject, from, replyTo, text, messageId: messageId ?? "" }, now);
+  const kept = isTest ? rawEmail.slice(0, 200_000) : keptCopy({ from, replyTo, subject, date: sentIso, messageId, text });
   const logEmail = (result: string) =>
     db
       .prepare("INSERT INTO inbound_emails (id, account_id, message_id, from_address, subject, raw, result, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(newId("eml"), accountId, messageId, from, subject, rawEmail.slice(0, 200_000), result, isTest ? 1 : 0)
+      .bind(newId("eml"), accountId, messageId, from, subject, kept, result, isTest ? 1 : 0)
       .run();
 
   if (parsed.kind === "skip" || !parsed.platform) {
@@ -134,13 +156,15 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     return { status: "skipped", reason: parsed.reason, added: 0, parsed };
   }
 
-  const key = threadKey(parsed);
+  // Test chats get their own key space, so a test chat can never block a real one.
+  const key = `${isTest ? "test:" : ""}${threadKey(parsed)}`;
+  const openUrl = chatLink(parsed.platform, `${email.text ?? ""}\n${email.html ?? ""}`);
   const { results: properties } = await db
     .prepare("SELECT id, name, airbnb_title, booking_title FROM properties WHERE account_id = ?")
     .bind(accountId)
     .all<PropertyRow>();
 
-  const conv = await findConversation(db, accountId, parsed, key);
+  const conv = await findConversation(db, accountId, parsed, key, isTest);
 
   // Skip guest texts already in this conversation (Airbnb digests can repeat a message).
   const fresh: string[] = [];
@@ -162,6 +186,9 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     return { status: "duplicate", reason: "no new guest text", added: 0, conversationId: conv.id, parsed };
   }
   const preview = (fresh.at(-1) ?? parsed.systemMessage ?? "").slice(0, 160);
+  // The first Gmail sync brings in 30 days of mail that was answered in the apps long ago: only mail
+  // from the last 48 hours asks for a reply or shows as unread.
+  const recent = isTest || now.getTime() - new Date(sentIso).getTime() < 48 * 3_600_000;
   // Free keyword tags over everything the guest wrote; tags the AI added earlier are kept.
   const tags = JSON.stringify(mergeTags(keywordTags([...known]), parseTags(conv?.tags)));
   const statements: D1PreparedStatement[] = [];
@@ -173,35 +200,35 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
     statements.push(
       db
         .prepare(
-          `INSERT INTO conversations (id, account_id, property_id, platform, thread_key, guest_name, listing_title, check_in, check_out, booking_number, reply_to, status, needs_reply, unread, is_test, last_message_at, last_preview, tags)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+          `INSERT INTO conversations (id, account_id, property_id, platform, thread_key, guest_name, listing_title, check_in, check_out, booking_number, reply_to, status, needs_reply, unread, is_test, last_message_at, last_preview, tags, open_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           conversationId, accountId, propertyId, parsed.platform, key, parsed.guestName || (parsed.platform === "booking" ? "Booking.com guest" : "Airbnb guest"),
           parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber, parsed.replyTo,
-          parsed.status ?? "inquiry", parsed.kind === "message" ? 1 : 0, isTest ? 1 : 0, sentIso, preview, tags,
+          parsed.status ?? "inquiry", parsed.kind === "message" && recent ? 1 : 0, recent ? 1 : 0, isTest ? 1 : 0, sentIso, preview, tags, openUrl,
         ),
     );
   } else {
     conversationId = conv.id;
     // An event moves the stay (booked, canceled); a guest message means they wait for an answer.
     const status = parsed.status ?? conv.status;
-    const needsReply = parsed.kind === "message" ? 1 : parsed.status === "canceled" ? 0 : null;
+    const needsReply = parsed.kind === "message" ? (recent ? 1 : null) : parsed.status === "canceled" ? 0 : null;
     const propertyId = conv.property_id ?? matchProperty(properties, parsed.platform, parsed.listingTitle || conv.listing_title);
     statements.push(
       db
         .prepare(
-          `UPDATE conversations SET status = ?, needs_reply = coalesce(?, needs_reply), unread = 1, property_id = ?, last_message_at = max(last_message_at, ?), last_preview = ?, tags = ?,
+          `UPDATE conversations SET status = ?, needs_reply = coalesce(?, needs_reply), unread = CASE WHEN ? THEN 1 ELSE unread END, property_id = ?, last_message_at = max(last_message_at, ?), last_preview = ?, tags = ?,
              listing_title = CASE WHEN listing_title = '' THEN ? ELSE listing_title END,
              check_in = coalesce(check_in, ?), check_out = coalesce(check_out, ?),
-             booking_number = coalesce(booking_number, ?), reply_to = coalesce(?, reply_to),
+             booking_number = coalesce(booking_number, ?), reply_to = coalesce(?, reply_to), open_url = coalesce(?, open_url),
              guest_name = CASE WHEN guest_name IN ('', 'Booking.com guest', 'Airbnb guest') AND ? != '' THEN ? ELSE guest_name END,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            WHERE id = ? AND account_id = ?`,
         )
         .bind(
-          status, needsReply, propertyId, sentIso, preview, tags, parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber,
-          parsed.replyTo, parsed.guestName, parsed.guestName, conversationId, accountId,
+          status, needsReply, recent ? 1 : 0, propertyId, sentIso, preview, tags, parsed.listingTitle, parsed.checkIn, parsed.checkOut, parsed.bookingNumber,
+          parsed.replyTo, openUrl, parsed.guestName, parsed.guestName, conversationId, accountId,
         ),
     );
   }
@@ -226,7 +253,7 @@ export async function ingestRawEmail(db: D1Database, accountId: string, rawEmail
   statements.push(
     db
       .prepare("INSERT INTO inbound_emails (id, account_id, message_id, from_address, subject, raw, result, is_test) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(newId("eml"), accountId, messageId, from, subject, rawEmail.slice(0, 200_000), `stored: ${conversationId} (+${added})`, isTest ? 1 : 0),
+      .bind(newId("eml"), accountId, messageId, from, subject, kept, `stored: ${conversationId} (+${added})`, isTest ? 1 : 0),
   );
   await db.batch(statements);
   return { status: "stored", conversationId, added, parsed };
