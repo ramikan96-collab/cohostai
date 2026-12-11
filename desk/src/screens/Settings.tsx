@@ -204,6 +204,11 @@ function GuestEmails() {
                   ? "Waiting for the Gmail script to check in."
                   : "Not connected. Only Test lab guests so far."}
           </p>
+          {status && status.unsigned > 0 && (
+            <p className="mt-1 text-[12.5px] text-wait">
+              {status.unsigned} email{status.unsigned === 1 ? "" : "s"} left out: Gmail could not confirm Airbnb or Booking.com sent {status.unsigned === 1 ? "it" : "them"}.
+            </p>
+          )}
         </div>
         <button className="shrink-0 text-[13px] font-semibold text-indigo hover:underline" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
           {open ? "Hide" : live ? "Reconnect" : "Connect"}

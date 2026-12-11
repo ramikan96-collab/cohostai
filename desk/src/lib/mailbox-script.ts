@@ -88,7 +88,7 @@ function collect_(from, to, started) {
     GmailApp.getMessagesForThreads(threads).forEach(function (msgs) {
       msgs.forEach(function (m) {
         var at = m.getDate().getTime() / 1000;
-        if (at >= from && at < to && /airbnb\\.com|booking\\.com/.test(String(m.getFrom()).toLowerCase())) found.push(m);
+        if (at >= from && at < to && /@([a-z0-9-]+\\.)*(airbnb|booking)\\.com>?\\s*$/.test(String(m.getFrom()).toLowerCase())) found.push(m);
       });
     });
     if (threads.length < 50) break;

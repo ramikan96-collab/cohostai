@@ -134,4 +134,5 @@ export interface MailboxStatus {
   emails: number;
   last_email_at: string | null;
   real_chats: number;
+  unsigned: number; // dropped: not signed by Airbnb or Booking.com
 }

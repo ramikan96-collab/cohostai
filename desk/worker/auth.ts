@@ -79,6 +79,12 @@ export async function login(c: Context<AppEnv>) {
       .first<{ account_id: string; session_expires_at: string }>();
     accountId = hit?.account_id ?? null;
     if (hit) capAt = new Date(hit.session_expires_at);
+    // A wrong code counts against every live code, whatever address it came from.
+    else
+      await db.batch([
+        db.prepare("UPDATE login_codes SET wrong = wrong + 1"),
+        db.prepare("DELETE FROM login_codes WHERE wrong >= ? OR expires_at < ?").bind(MAX_CODE_GUESSES, new Date().toISOString()),
+      ]);
   }
   if (!accountId && given && (await safeEqual(given, expected))) accountId = DEFAULT_ACCOUNT_ID;
   if (!accountId) return c.json({ error: "Wrong passcode or code." }, 401);
@@ -105,6 +111,7 @@ export async function login(c: Context<AppEnv>) {
 }
 
 const CODE_MINUTES = 10;
+const MAX_CODE_GUESSES = 20; // wrong 8-digit tries, from anywhere, before a live code is thrown away
 
 // A one-time 8-digit code that logs another device (the host's phone) into this account.
 // Only one code is live per account; asking again replaces it.
